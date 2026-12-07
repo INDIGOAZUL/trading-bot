@@ -11,5 +11,14 @@
  * Corré: npm run test:tarea
  */
 export function sma(values: readonly number[], period: number): number | undefined {
-  throw new Error('TODO: implementar sma()');
+  if (!Number.isInteger(period) || period < 1) {
+    throw new Error(`period must be an integer >= 1 (got ${period})`);
+  }
+  if (values.length < period) return undefined;
+
+  let sum = 0;
+  for (let i = values.length - period; i < values.length; i++) {
+    sum += values[i]!;
+  }
+  return sum / period;
 }
