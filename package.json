@@ -1,0 +1,28 @@
+{
+  "name": "trading-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Crypto/stock trading bot: market data, backtesting, paper trading, EVM execution.",
+  "scripts": {
+    "fetch": "tsx scripts/fetch.ts",
+    "backtest": "tsx scripts/backtest.ts",
+    "live": "tsx scripts/live.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:tarea": "TAREA=1 vitest run"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.7"
+  }
+}

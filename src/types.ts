@@ -1,0 +1,24 @@
+/** One OHLCV bar. Times are Unix milliseconds (UTC). */
+export interface Candle {
+  openTime: number;
+  closeTime: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export type Signal = 'buy' | 'sell' | 'hold';
+
+/**
+ * A strategy only looks at the past: it receives every CLOSED candle up to now
+ * (the last element is the candle that just closed) and returns a signal.
+ * The same strategy object runs in the backtest and in live mode.
+ */
+export interface Strategy {
+  readonly name: string;
+  /** Number of candles needed before the strategy can produce a real signal. */
+  readonly warmup: number;
+  onCandle(history: readonly Candle[]): Signal;
+}
