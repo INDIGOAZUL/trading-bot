@@ -22,7 +22,24 @@ export function smaCross(fast = 20, slow = 50): Strategy {
     name: `sma-cross-${fast}-${slow}`,
     warmup: slow + 1,
     onCandle(history: readonly Candle[]): Signal {
-      throw new Error('TODO: implementar smaCross.onCandle()');
+      if (history.length < slow + 1) return 'hold';
+
+      // Only the last slow+1 closes matter: that is enough for both averages,
+      // on the previous candle and on the current one.
+      const closes = history.slice(-(slow + 1)).map((c) => c.close);
+      const prev = closes.slice(0, -1);
+
+      const fastPrev = sma(prev, fast);
+      const slowPrev = sma(prev, slow);
+      const fastNow = sma(closes, fast);
+      const slowNow = sma(closes, slow);
+      if (fastPrev === undefined || slowPrev === undefined || fastNow === undefined || slowNow === undefined) {
+        return 'hold';
+      }
+
+      if (fastPrev <= slowPrev && fastNow > slowNow) return 'buy';
+      if (fastPrev >= slowPrev && fastNow < slowNow) return 'sell';
+      return 'hold';
     },
   };
 }
