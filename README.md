@@ -17,6 +17,7 @@ order reconciliation and on-chain execution on EVM.
 | 2a++ | "Risk-off" strategy: invested by default, out only on danger (trend break with hysteresis band, overheated sentiment) | ✅ done |
 | 2b-1 | Live paper trading on a local simulated broker: event-sourced ledger, idempotent orders, crash recovery, reconciliation, daily order cap, Telegram alerts | ✅ done |
 | 2b-2 | Alpaca adapter (paper only, enforced), pending/partial fills, stock data from Alpaca, symbol normalization | ✅ done |
+| 3a | Solidity `SwapExecutor` (Foundry): bounded on-chain execution on Uniswap V3; unit, fuzz and mainnet-fork tests | ✅ done |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -242,3 +243,32 @@ src/research/               walk-forward analysis, parameter grids
 scripts/                    fetch / backtest / live CLIs
 test/                       unit tests (vitest)
 ```
+
+## On-chain execution (Phase 3a): `contracts/`
+
+`SwapExecutor.sol` holds the funds and lets the bot's hot key swap them on
+Uniswap V3, but only inside limits set by a cold owner key. It is the same
+safety model as the off-chain trader, enforced by the contract instead of by trust:
+
+| Threat | Contract rule | Test |
+|---|---|---|
+| Price moves / sandwich attack | Every swap needs a non-zero minimum output | `test_slippageProtection`, `test_zeroMinOutRejected` |
+| Malicious or buggy router | Output measured from the contract's own balance change, not the router's return value | `test_doesNotTrustRouterReturnValue` |
+| Transaction stuck in the mempool | Deadline checked on-chain | `test_deadline` |
+| Stolen bot key | Bot can only swap allowlisted tokens up to a per-trade cap, and can never withdraw; owner can rotate it | `test_operatorCannotWithdraw`, `test_capPerTrade`, `test_ownerRotatesCompromisedOperator` |
+| Leftover approvals | Exact approval per swap, reset to zero after | `test_operatorSwapsWithinLimits` |
+| Re-entrancy | Lock on swap and withdraw | `test_reentrancyBlocked` |
+| Emergency | Owner **or** bot can pause; only the owner can resume | `test_killSwitch_operatorPauses_onlyOwnerResumes` |
+| Any input combination | Fuzz (512 runs): never more than the cap, never less than the minimum, a failed swap moves nothing | `testFuzz_boundsHold` |
+
+Fork tests run the contract against **real mainnet state** (WETH, USDC, the
+0.05% Uniswap V3 pool, QuoterV2) on a local fork; nothing is broadcast:
+
+```bash
+cd contracts
+forge test                                                             # unit + fuzz
+ETH_RPC_URL=https://ethereum-rpc.publicnode.com forge test --match-contract Fork -vv
+```
+
+Example run: quoted 1,438.09 USDC for 1 WETH, received 1,438.09 USDC with a 0.5%
+slippage bound; a minimum 10% above the quote reverted and moved nothing.

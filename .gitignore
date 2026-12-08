@@ -5,3 +5,6 @@ data/*.json
 *.log
 !.env.example
 data/*.jsonl
+contracts/out/
+contracts/cache/
+broadcast/
