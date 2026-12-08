@@ -19,7 +19,7 @@ order reconciliation and on-chain execution on EVM.
 | 2b-2 | Alpaca adapter (paper only, enforced), pending/partial fills, stock data from Alpaca, symbol normalization | ✅ done |
 | 3a | Solidity `SwapExecutor` (Foundry): bounded on-chain execution on Uniswap V3; unit, fuzz and mainnet-fork tests | ✅ done |
 | 3b | TypeScript bot trades through the contract with viem (`OnchainBroker`): on-chain idempotency, simulate-before-send, Anvil-fork demo on real Uniswap | ✅ done |
-| 3c | Sepolia testnet: Foundry deploy script (owner in an encrypted keystore, bot key only in `.env`), bot in `--network=sepolia` mode, read-only status script | ✅ ready (rehearsed on a Sepolia fork) |
+| 3c | Sepolia testnet: Foundry deploy script (owner in an encrypted keystore, bot key only in `.env`), bot in `--network=sepolia` mode, read-only status script | ✅ live on Sepolia |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -358,6 +358,20 @@ is not the contract's operator.
 Honest caveat: Sepolia pools have thin test liquidity and **prices that do not
 track the market** (about 45,800 USDC per WETH when ETH traded near 1,430).
 Sepolia demonstrates execution and safety on a public chain, not trading returns.
+
+### Live on Sepolia
+
+| What | Link |
+|---|---|
+| `SwapExecutor` contract | [0xfd5a6cad8021e5f53515590d2ca5f97e9aee82fd](https://sepolia.etherscan.io/address/0xfd5a6cad8021e5f53515590d2ca5f97e9aee82fd) |
+| Bot's first swap (signed by the operator key, executed through the contract on Uniswap V3) | [0xcc5fdd58…136a](https://sepolia.etherscan.io/tx/0xcc5fdd58c15d5f2ffd6a39ceefcd97997b65208cc7c7f8ca999841acab39136a) |
+
+The bot bought 0.0003996 WETH with 18.31 test USDC (20% of the contract's
+balance, inside the 20 USDC per-swap cap). Restarted, it found the order on-chain
+by its order id, sent nothing new, and reconciled the ledger with the contract's
+balances. The Circle USDC faucet did not deliver during setup, so
+`script/Fund.s.sol` lets the owner swap a little test ETH for USDC on Uniswap
+(quoted minimum, never "any price") and send it to the contract.
 
 Rehearsal: before using real testnet keys, the whole flow ran on a local fork of
 Sepolia with Anvil's public test keys: deploy, fund, buy through the contract,
