@@ -363,7 +363,7 @@ Sepolia demonstrates execution and safety on a public chain, not trading returns
 
 | What | Link |
 |---|---|
-| `SwapExecutor` contract | [0xfd5a6cad8021e5f53515590d2ca5f97e9aee82fd](https://sepolia.etherscan.io/address/0xfd5a6cad8021e5f53515590d2ca5f97e9aee82fd) |
+| `SwapExecutor` contract, **source verified** on Etherscan and Sourcify (exact match) | [0xfd5a6cad8021e5f53515590d2ca5f97e9aee82fd](https://sepolia.etherscan.io/address/0xfd5a6cad8021e5f53515590d2ca5f97e9aee82fd#code) |
 | Bot's first swap (signed by the operator key, executed through the contract on Uniswap V3) | [0xcc5fdd58…136a](https://sepolia.etherscan.io/tx/0xcc5fdd58c15d5f2ffd6a39ceefcd97997b65208cc7c7f8ca999841acab39136a) |
 
 The bot bought 0.0003996 WETH with 18.31 test USDC (20% of the contract's
