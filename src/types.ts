@@ -7,6 +7,12 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  /**
+   * Extra data known at the close of this candle (e.g. fear & greed, funding
+   * rate). Only values that were already PUBLISHED by closeTime are attached,
+   * so strategies cannot peek at the future through features either.
+   */
+  features?: Readonly<Record<string, number>>;
 }
 
 export type Signal = 'buy' | 'sell' | 'hold';

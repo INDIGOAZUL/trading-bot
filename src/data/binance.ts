@@ -43,7 +43,7 @@ export function parseKline(row: unknown): Candle {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** GET with retries on 429/5xx/network errors (exponential backoff). */
-async function getJson(url: string, attempts = 5): Promise<unknown> {
+export async function getJson(url: string, attempts = 5): Promise<unknown> {
   let delay = 500;
   for (let i = 1; ; i++) {
     try {

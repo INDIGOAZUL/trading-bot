@@ -13,6 +13,7 @@ order reconciliation and on-chain execution on EVM.
 |---|---|---|
 | 1 | Historical data, backtest engine, first strategy, live price feed | ✅ done |
 | 2a | Risk controls (position sizing, stop-loss, drawdown kill switch) and walk-forward validation | ✅ done |
+| 2a+ | Alternative data (Fear & Greed index, futures funding rates) joined without look-ahead; 9 years of history; results by year | ✅ done |
 | 2b | Paper trading (Alpaca: stocks + crypto), risk manager, trade ledger, reconciliation, Telegram alerts | planned |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
@@ -67,7 +68,14 @@ Risk options (backtest and walk-forward): `--fraction=0.5 --stop=0.05 --halt=0.2
 ```bash
 npm run fetch -- --symbol=BTCUSDT --interval=1h --days=1095
 npm run walkforward -- --symbol=BTCUSDT --interval=1h --train-days=180 --test-days=30 --objective=sharpe
+
+# alternative data + sentiment strategy (daily candles)
+npm run fetch -- --symbol=BTCUSDT --interval=1d --days=3500
+npm run fetch:alt -- --symbol=BTCUSDT
+npm run walkforward -- --symbol=BTCUSDT --interval=1d --family=fear-greed --from=2018-02-01 --train-days=730 --test-days=90
 ```
+
+Add `--folds=yes` to print every test window.
 
 ## Findings so far (BTC/USDT, 1h, Dec 2023 – Dec 2026, 0.1% fee + 5 bps slippage)
 
@@ -78,7 +86,25 @@ npm run walkforward -- --symbol=BTCUSDT --interval=1h --train-days=180 --test-da
 | Same + 5% stop | −8.2% | −12.3% |
 | Same + 5% stop + 50% position size | −1.5% (max DD 21% vs 40%) | −12.3% |
 
-Takeaways: the attractive in-sample number does not survive out-of-sample;
+### Nine years (Aug 2017 – Dec 2026), out-of-sample only
+
+| | SMA cross (1h, monthly re-tune) | Fear & Greed + trend/funding filters (1d, quarterly re-tune) | Buy & hold, same windows |
+|---|---|---|---|
+| Total | +64.2% | +42.5% | +467.9% / +802.7% |
+| Worst year | 2018: −47.6% (b&h −61.0%) | 2026: −17.3% | 2018: −61.0% |
+| 2022 bear market | −33.0% (b&h −37.4%) | −14.1% (b&h −48.7%) | |
+| Max drawdown | 66.7% | 40.3% | |
+
+(The two strategies are tested on different windows: Fear & Greed data starts
+in 2018 and needs two years of training, so its first test window is 2020.)
+
+Over full cycles neither strategy comes close to simply holding BTC: both sit
+out large parts of the bull runs. Their value shows up only in crashes
+(2018, 2022), where they lose much less. That points to the next hypothesis:
+invert the logic, stay invested by default and step aside only on danger
+signals, instead of waiting for a perfect entry.
+
+Takeaways (3-year test): the attractive in-sample number does not survive out-of-sample;
 moving-average crossovers show no real edge here. What the risk layer does
 change is the *shape* of the losses: smaller size and stops cut the drawdown
 roughly in half. Next steps are better hypotheses, not more parameter tuning.
@@ -91,6 +117,7 @@ time in market, annualized Sharpe, fees paid.
 ```
 src/types.ts                Candle, Signal, Strategy
 src/data/binance.ts         REST client: paging, retries/backoff, parsing, dedupe
+src/data/altData.ts         Fear & Greed + funding rates, joined by publication time
 src/live/klineStream.ts     WebSocket feed with reconnect, back-fill, watchdog
 src/backtest/engine.ts      Simulation + metrics
 src/strategies/             buy-and-hold (baseline), sma-cross, indicators

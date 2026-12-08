@@ -1,10 +1,9 @@
 // npm run backtest -- --symbol=BTCUSDT --interval=1h --strategy=sma-cross:20:50
-import { readFile } from 'node:fs/promises';
-import type { Candle } from '../src/types.js';
 import { intervalMs } from '../src/data/binance.js';
 import { runBacktest } from '../src/backtest/engine.js';
 import { makeStrategy } from '../src/strategies/index.js';
-import { dataFile, parseArgs } from './args.js';
+import { parseArgs } from './args.js';
+import { loadCandles } from './load.js';
 import { riskFromArgs } from './riskArgs.js';
 
 const a = parseArgs();
@@ -12,10 +11,7 @@ const symbol = (a['symbol'] ?? 'BTCUSDT').toUpperCase();
 const interval = a['interval'] ?? '1h';
 const strategy = makeStrategy(a['strategy'] ?? 'buy-and-hold');
 
-const file = dataFile(symbol, interval);
-const candles = JSON.parse(await readFile(file, 'utf8').catch(() => {
-  throw new Error(`No data at ${file}. Run first: npm run fetch -- --symbol=${symbol} --interval=${interval}`);
-})) as Candle[];
+const candles = await loadCandles(symbol, interval, a['from']);
 
 const r = runBacktest(candles, strategy, {
   initialCash: Number(a['cash'] ?? 10_000),

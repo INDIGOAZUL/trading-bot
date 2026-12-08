@@ -6,6 +6,7 @@
   "description": "Crypto/stock trading bot: market data, backtesting, paper trading, EVM execution.",
   "scripts": {
     "fetch": "tsx scripts/fetch.ts",
+    "fetch:alt": "tsx scripts/fetchAlt.ts",
     "backtest": "tsx scripts/backtest.ts",
     "live": "tsx scripts/live.ts",
     "walkforward": "tsx scripts/walkforward.ts",
