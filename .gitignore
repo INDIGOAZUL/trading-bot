@@ -3,3 +3,5 @@ data/*.json
 .env
 .env.*
 *.log
+!.env.example
+data/*.jsonl

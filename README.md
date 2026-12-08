@@ -15,7 +15,8 @@ order reconciliation and on-chain execution on EVM.
 | 2a | Risk controls (position sizing, stop-loss, drawdown kill switch) and walk-forward validation | ✅ done |
 | 2a+ | Alternative data (Fear & Greed index, futures funding rates) joined without look-ahead; 9 years of history; results by year | ✅ done |
 | 2a++ | "Risk-off" strategy: invested by default, out only on danger (trend break with hysteresis band, overheated sentiment) | ✅ done |
-| 2b | Paper trading (Alpaca: stocks + crypto), risk manager, trade ledger, reconciliation, Telegram alerts | planned |
+| 2b-1 | Live paper trading on a local simulated broker: event-sourced ledger, idempotent orders, crash recovery, reconciliation, daily order cap, Telegram alerts | ✅ done |
+| 2b-2 | Alpaca adapter (stocks + crypto paper accounts) behind the same Broker interface | next |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -162,6 +163,29 @@ roughly in half. Next steps are better hypotheses, not more parameter tuning.
 Metrics: total return vs. buy & hold, max drawdown, trades, win rate,
 time in market, annualized Sharpe, fees paid.
 
+## Live paper trading: the safety model
+
+```
+closed candle ─► Strategy ─► Trader ─► Broker (PaperBroker today, Alpaca next)
+                               │  ▲
+              write-ahead ▼    │  │ reconcile after every order and at startup
+                         Ledger (append-only JSONL) ──► Telegram alerts
+```
+
+| Failure | What the bot does | Test |
+|---|---|---|
+| Same candle delivered twice | One decision per candle, keyed by `openTime` | `the same candle never trades twice` |
+| Broker accepts the order but the reply is lost | Asks the broker for the `clientOrderId` before retrying; ids are deterministic so a retry can never create a second order | `a lost reply does not create a second order` |
+| Process crashes mid-order | `order_submitted` is written before the call; on restart, in-flight orders are settled from the broker | `settles an order left in flight by a crash` |
+| Restart | State is rebuilt by replaying the ledger; old candles are ignored | `after a restart, state comes back from the ledger` |
+| Account changed behind the bot's back | Ledger and broker disagree → halt + alert, no more trading | `halts and alerts when the broker disagrees` |
+| Runaway loop | Hard cap on orders per day → halt | `enforces the daily order limit` |
+
+```bash
+cp .env.example .env    # optional: Telegram alerts
+npm run paper -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20 --cash=10000
+```
+
 ## Layout
 
 ```
@@ -170,6 +194,9 @@ src/data/binance.ts         REST client: paging, retries/backoff, parsing, dedup
 src/data/altData.ts         Fear & Greed + funding rates, joined by publication time
 src/live/klineStream.ts     WebSocket feed with reconnect, back-fill, watchdog
 src/backtest/engine.ts      Simulation + metrics
+src/broker/                 Broker interface, PaperBroker
+src/trader/                 Trader (live loop) and event-sourced ledger
+src/notify/                 Telegram / console alerts
 src/strategies/             buy-and-hold (baseline), sma-cross, indicators
 src/research/               walk-forward analysis, parameter grids
 scripts/                    fetch / backtest / live CLIs
