@@ -134,6 +134,26 @@ What this says, and what it does not:
   quieter form of hindsight. Next step: test the same fixed rule, unchanged, on
   other assets (ETH, stocks via Alpaca) before trusting it.
 
+### Out-of-sample by asset: the same fixed rule on other coins
+
+`npm run compare -- --symbols=BTCUSDT,ETHUSDT,BNBUSDT,LTCUSDT,XRPUSDT,ADAUSDT --interval=1d`
+(daily, each coin from its first date with 200 days of history, no parameter changed):
+
+| Asset | Buy & hold | 200-day rule | Sharpe (hold → rule) | Max DD (hold → rule) |
+|---|---|---|---|---|
+| BTC | +313% | **+546%** | 0.58 → **0.71** | 77% → **64%** |
+| ETH | +68% | **+754%** | 0.49 → **0.72** | 90% → **74%** |
+| ADA | +81% | **+853%** | 0.56 → **0.74** | 96% → **85%** |
+| BNB | **+3497%** | +1750% | **0.91** → 0.83 | 76% → 76% |
+| LTC | −56% | −42% | **0.33** → 0.21 | 92% → 89% |
+| XRP | **+52%** | −39% | **0.53** → 0.28 | 83% → 92% |
+
+The rule improved risk-adjusted returns on 3 of 6 coins and hurt on 3. It is
+not a universal law: it helps most on the two largest assets, and on altcoins
+drawdowns stay huge (74–92%) because their crashes are faster than a 200-day
+average can react to. Also a survivorship caveat: these are coins still listed
+today; coins that died are not in the sample, which flatters buy & hold.
+
 Takeaways (3-year test): the attractive in-sample number does not survive out-of-sample;
 moving-average crossovers show no real edge here. What the risk layer does
 change is the *shape* of the losses: smaller size and stops cut the drawdown
