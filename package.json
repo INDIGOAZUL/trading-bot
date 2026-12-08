@@ -12,6 +12,7 @@
     "onchain:setup": "tsx scripts/onchainSetup.ts",
     "sepolia:status": "tsx scripts/sepoliaStatus.ts",
     "sepolia:bot-address": "tsx scripts/botAddress.ts",
+    "sepolia:verify": "tsx scripts/sepoliaVerify.ts",
     "backtest": "tsx scripts/backtest.ts",
     "live": "tsx scripts/live.ts",
     "paper": "tsx scripts/paper.ts",
