@@ -140,3 +140,75 @@ describe('PaperBroker', () => {
     expect((await b.submitOrder({ clientOrderId: 'z', symbol: 'A', side: 'sell', qty: 1 })).status).toBe('rejected');
   });
 });
+
+describe('Trader with orders that are not filled immediately', () => {
+  it('waits for an accepted order, does not stack new orders, then records the fill', async () => {
+    const t = setup();
+    const broker = t.broker as PaperBroker;
+    await t.trader.start();
+    broker.holdNext();
+    t.strategy.next = 'buy';
+    await t.trader.onCandle(upTo(0));
+    expect(t.trader.pending).toBe(1);
+    expect(t.trader.position).toBe(0);
+    expect(t.trader.halted).toBeNull(); // no false reconciliation alarm while pending
+
+    await t.trader.onCandle(upTo(1)); // still pending: no new decision
+    expect(t.ledger.events().filter((e) => e.type === 'order_submitted')).toHaveLength(1);
+
+    broker.fillPending();
+    await t.trader.onCandle(upTo(2));
+    expect(t.trader.pending).toBe(0);
+    expect(t.trader.position).toBeCloseTo((await broker.getAccount()).positions['BTCUSDT']!);
+    expect(await t.trader.reconcile()).toBe(true);
+  });
+
+  it('a partial fill followed by a cancel still updates the position correctly', async () => {
+    const t = setup();
+    const broker = t.broker as PaperBroker;
+    await t.trader.start();
+    broker.holdNext();
+    t.strategy.next = 'buy';
+    await t.trader.onCandle(upTo(0));
+    broker.fillPending(0.4);
+    t.strategy.next = 'hold';
+    await t.trader.onCandle(upTo(1));
+    const held = (await broker.getAccount()).positions['BTCUSDT']!;
+    expect(held).toBeGreaterThan(0);
+    expect(t.trader.position).toBeCloseTo(held);
+    expect(await t.trader.reconcile()).toBe(true);
+  });
+
+  it('a pending order survives a restart and is settled afterwards', async () => {
+    const t = setup();
+    const broker = t.broker as PaperBroker;
+    await t.trader.start();
+    broker.holdNext();
+    t.strategy.next = 'buy';
+    await t.trader.onCandle(upTo(0));
+
+    const t2 = setup({ broker, ledger: t.ledger });
+    await t2.trader.start();
+    expect(t2.trader.pending).toBe(1);
+    broker.fillPending();
+    await t2.trader.onCandle(upTo(1));
+    expect(t2.trader.pending).toBe(0);
+    expect(t2.trader.position).toBeGreaterThan(0);
+    expect(t2.trader.halted).toBeNull();
+  });
+});
+
+describe('symbol normalization', () => {
+  it('a trader on "BTC/USD" reconciles against positions keyed "BTCUSD"', async () => {
+    const broker = new PaperBroker({ initialCash: 1000, feeRate: 0, slippageBps: 0, priceOf: () => 100 });
+    const ledger = new MemoryLedger();
+    const strategy = manual();
+    const trader = new Trader({ symbol: 'BTC/USD', strategy, broker, ledger, notifier: { send: async () => {} }, positionFraction: 0.5, maxOrdersPerDay: 5, sleep: async () => {} });
+    await trader.start();
+    strategy.next = 'buy';
+    await trader.onCandle(upTo(0));
+    expect((await broker.getAccount()).positions).toEqual({ BTCUSD: 5 });
+    expect(trader.position).toBe(5);
+    expect(await trader.reconcile()).toBe(true);
+  });
+});

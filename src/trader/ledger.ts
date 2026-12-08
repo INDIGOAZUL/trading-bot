@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import type { Order, OrderRequest } from '../broker/types.js';
+import { isFinal, symbolKey, type Order, type OrderRequest } from '../broker/types.js';
 import type { Signal } from '../types.js';
 
 /**
@@ -15,6 +15,8 @@ export type LedgerEvent =
   | { type: 'signal'; t: number; candleOpenTime: number; close: number; signal: Signal }
   | { type: 'order_submitted'; t: number; req: OrderRequest }
   | { type: 'order_result'; t: number; order: Order }
+  /** The broker accepted the order but it is not final yet. */
+  | { type: 'order_pending'; t: number; order: Order }
   | { type: 'order_error'; t: number; clientOrderId: string; error: string }
   | { type: 'reconcile'; t: number; ok: boolean; expectedQty: number; brokerQty: number }
   | { type: 'halt'; t: number; reason: string };
@@ -74,10 +76,10 @@ export function replay(events: readonly LedgerEvent[], symbol: string): LedgerSt
         if (!s.results.has(e.req.clientOrderId)) s.inFlight.set(e.req.clientOrderId, e.req);
         break;
       case 'order_result':
-        if (s.results.has(e.order.clientOrderId)) break; // replayed twice: count once
+        if (!isFinal(e.order.status) || s.results.has(e.order.clientOrderId)) break; // replayed twice: count once
         s.results.set(e.order.clientOrderId, e.order);
         s.inFlight.delete(e.order.clientOrderId);
-        if (e.order.status === 'filled' && e.order.symbol === symbol) s.qty += e.order.side === 'buy' ? e.order.filledQty : -e.order.filledQty;
+        s.qty += positionDelta(e.order, symbol);
         break;
       case 'halt':
         s.halted = e.reason;
@@ -87,4 +89,10 @@ export function replay(events: readonly LedgerEvent[], symbol: string): LedgerSt
     }
   }
   return s;
+}
+
+/** How a final order changes the position: from filledQty, which covers partial fills. */
+export function positionDelta(order: Order, symbol: string): number {
+  if (symbolKey(order.symbol) !== symbolKey(symbol) || !isFinal(order.status) || !(order.filledQty > 0)) return 0;
+  return order.side === 'buy' ? order.filledQty : -order.filledQty;
 }

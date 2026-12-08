@@ -1,7 +1,7 @@
 import type { Candle, Strategy } from '../types.js';
-import type { Broker, Order, OrderRequest } from '../broker/types.js';
+import { isFinal, symbolKey, type Broker, type Order, type OrderRequest } from '../broker/types.js';
 import type { Notifier } from '../notify/notifier.js';
-import { replay, type Ledger, type LedgerState } from './ledger.js';
+import { positionDelta, replay, type Ledger, type LedgerState } from './ledger.js';
 
 export interface TraderOptions {
   symbol: string;
@@ -54,19 +54,39 @@ export class Trader {
   /** Rebuild state from the ledger, settle orders left in flight, reconcile. */
   async start(): Promise<void> {
     this.state = replay(this.o.ledger.events(), this.o.symbol);
-    for (const [id, req] of [...this.state.inFlight]) {
-      const order = await this.o.broker.getOrder(id);
-      if (order) this.record(order);
-      else this.event({ type: 'order_error', t: this.now(), clientOrderId: id, error: `in-flight order ${req.side} not found at broker after restart` });
-    }
-    this.state = replay(this.o.ledger.events(), this.o.symbol);
+    await this.settle(true);
     await this.reconcile();
+  }
+
+  /** Orders the broker has not finished yet (or whose outcome we do not know). */
+  get pending(): number {
+    return this.state.inFlight.size;
+  }
+
+  /**
+   * Ask the broker about every order still in flight and record the final ones.
+   * `afterRestart`: an in-flight order the broker has never heard of was never
+   * sent (crash before the request), so it is dropped from the in-flight set.
+   */
+  async settle(afterRestart = false): Promise<void> {
+    for (const [id, req] of [...this.state.inFlight]) {
+      const order = await this.o.broker.getOrder(id).catch(() => undefined);
+      if (order && isFinal(order.status)) {
+        this.record(order);
+        await this.announce(order);
+      } else if (!order && afterRestart) {
+        this.event({ type: 'order_error', t: this.now(), clientOrderId: id, error: `in-flight ${req.side} never reached the broker; dropped` });
+        this.state.inFlight.delete(id);
+      }
+    }
   }
 
   /** Call once per CLOSED candle with the history up to and including it. */
   async onCandle(history: readonly Candle[]): Promise<void> {
     const last = history[history.length - 1];
     if (!last || this.state.halted) return;
+    await this.settle();
+    if (this.pending > 0) return; // never stack a new decision on an unfinished order
     if (last.openTime <= this.state.lastCandleOpenTime) return; // already decided on this candle
 
     const signal = history.length >= this.o.strategy.warmup ? this.o.strategy.onCandle(history) : 'hold';
@@ -99,17 +119,27 @@ export class Trader {
     }
 
     this.event({ type: 'order_submitted', t: this.now(), req }); // write-ahead
+    this.state.inFlight.set(req.clientOrderId, req);
     const order = await this.submitWithRetry(req);
     if (!order) {
       await this.halt(`order ${req.clientOrderId} outcome unknown after retries`);
       return;
     }
+    if (!isFinal(order.status)) {
+      this.event({ type: 'order_pending', t: this.now(), order });
+      await this.o.notifier.send(`[${this.o.broker.name}] ${order.side.toUpperCase()} ${this.o.symbol} accepted, waiting for fill`);
+      return; // settled on a later candle; reconcile waits until then
+    }
     this.record(order);
-    const msg = order.status === 'filled'
-      ? `${order.side.toUpperCase()} ${this.o.symbol} ${order.filledQty.toPrecision(6)} @ ${order.avgPrice.toFixed(2)} (fee ${order.fee.toFixed(2)})`
-      : `Order REJECTED ${order.side} ${this.o.symbol}: ${order.rejectReason ?? 'unknown'}`;
-    await this.o.notifier.send(`[${this.o.broker.name}] ${msg}`);
+    await this.announce(order);
     await this.reconcile();
+  }
+
+  private async announce(order: Order): Promise<void> {
+    const msg = order.filledQty > 0
+      ? `${order.side.toUpperCase()} ${this.o.symbol} ${order.filledQty.toPrecision(6)} @ ${order.avgPrice.toFixed(2)} (fee ${order.fee.toFixed(2)})${order.status === 'filled' ? '' : ` [${order.status}, partial]`}`
+      : `Order ${order.status.toUpperCase()} ${order.side} ${this.o.symbol}: ${order.rejectReason ?? 'no fill'}`;
+    await this.o.notifier.send(`[${this.o.broker.name}] ${msg}`);
   }
 
   /**
@@ -134,17 +164,18 @@ export class Trader {
   }
 
   private record(order: Order): void {
-    this.event({ type: 'order_result', t: this.now(), order });
     if (this.state.results.has(order.clientOrderId)) return;
+    this.event({ type: 'order_result', t: this.now(), order });
     this.state.results.set(order.clientOrderId, order);
     this.state.inFlight.delete(order.clientOrderId);
-    if (order.status === 'filled' && order.symbol === this.o.symbol) this.state.qty += order.side === 'buy' ? order.filledQty : -order.filledQty;
+    this.state.qty += positionDelta(order, this.o.symbol);
   }
 
   /** Ledger vs broker. Any disagreement stops trading. */
   async reconcile(): Promise<boolean> {
+    if (this.pending > 0) return true; // positions legitimately lag while an order is working
     const { positions } = await this.o.broker.getAccount();
-    const brokerQty = positions[this.o.symbol] ?? 0;
+    const brokerQty = positions[symbolKey(this.o.symbol)] ?? 0;
     const expectedQty = this.state.qty;
     const tol = this.o.reconcileTolerance ?? 1e-6;
     const ok = Math.abs(brokerQty - expectedQty) <= tol * Math.max(1, Math.abs(expectedQty));

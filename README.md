@@ -16,7 +16,7 @@ order reconciliation and on-chain execution on EVM.
 | 2a+ | Alternative data (Fear & Greed index, futures funding rates) joined without look-ahead; 9 years of history; results by year | ✅ done |
 | 2a++ | "Risk-off" strategy: invested by default, out only on danger (trend break with hysteresis band, overheated sentiment) | ✅ done |
 | 2b-1 | Live paper trading on a local simulated broker: event-sourced ledger, idempotent orders, crash recovery, reconciliation, daily order cap, Telegram alerts | ✅ done |
-| 2b-2 | Alpaca adapter (stocks + crypto paper accounts) behind the same Broker interface | next |
+| 2b-2 | Alpaca adapter (paper only, enforced), pending/partial fills, stock data from Alpaca, symbol normalization | ✅ done |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -155,6 +155,26 @@ drawdowns stay huge (74–92%) because their crashes are faster than a 200-day
 average can react to. Also a survivorship caveat: these are coins still listed
 today; coins that died are not in the sample, which flatters buy & hold.
 
+### Same fixed rule on US ETFs (Alpaca data, Oct 2016 – Dec 2026, no commission, 2 bps slippage)
+
+| ETF | Buy & hold | 200-day rule | Max DD (hold → rule) | Sharpe (hold → rule) |
+|---|---|---|---|---|
+| SPY (S&P 500) | +294% | +161% | 34% → **19%** | 1.02 → 1.02 |
+| QQQ (Nasdaq 100) | +490% | +330% | 35% → **23%** | 1.06 → **1.12** |
+| IWM (small caps) | +155% | +67% | 41% → 32% | **0.63** → 0.50 |
+| DIA (Dow) | +238% | +110% | 37% → 21% | **0.94** → 0.81 |
+| TLT (long bonds) | −18% | −23% | 48% → 47% | **−0.07** → −0.24 |
+| GLD (gold) | +189% | +122% | 35% → 29% | **0.86** → 0.75 |
+
+On stocks the rule behaves like **insurance**: it cut the worst drawdown on
+every equity ETF (by up to ~45%), but paid for it with much lower returns, and
+risk-adjusted returns were flat or worse. On BTC and ETH it improved both. The
+honest summary: a trend filter fits volatile, strongly trending assets; on broad
+stock indices it is a drawdown-control tool, not a return enhancer.
+Caveats: idle cash is assumed to earn 0% (real T-bills paid ~4–5% in 2023–2026,
+which would help the rule), and Sharpe here is annualized with 365 days for
+every asset, which overstates stock Sharpe equally for both columns.
+
 Takeaways (3-year test): the attractive in-sample number does not survive out-of-sample;
 moving-average crossovers show no real edge here. What the risk layer does
 change is the *shape* of the losses: smaller size and stops cut the drawdown
@@ -182,9 +202,19 @@ closed candle ─► Strategy ─► Trader ─► Broker (PaperBroker today, Al
 | Runaway loop | Hard cap on orders per day → halt | `enforces the daily order limit` |
 
 ```bash
-cp .env.example .env    # optional: Telegram alerts
-npm run paper -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20 --cash=10000
+cp .env.example .env    # Alpaca paper keys + optional Telegram alerts (never committed)
+npm run paper -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20 --cash=10000            # local simulated account
+npm run alpaca:check                                                                                   # verify keys (prints status only)
+npm run paper -- --broker=alpaca --symbol=BTCUSDT --trade-symbol=BTC/USD --interval=1m \
+                 --strategy=sma-cross:5:20 --fraction=0.05                                            # Alpaca PAPER account
+npm run fetch:stocks -- --symbols=SPY,QQQ --start=2016-01-01                                           # daily ETF data
 ```
+
+The Alpaca adapter refuses any endpoint other than paper. Orders that are
+accepted but not yet filled (e.g. stocks outside market hours) stay "in flight":
+the trader makes no new decisions and skips reconciliation until the broker
+reports a final state, and partial fills update the position from the filled
+quantity.
 
 ## Layout
 
@@ -194,7 +224,7 @@ src/data/binance.ts         REST client: paging, retries/backoff, parsing, dedup
 src/data/altData.ts         Fear & Greed + funding rates, joined by publication time
 src/live/klineStream.ts     WebSocket feed with reconnect, back-fill, watchdog
 src/backtest/engine.ts      Simulation + metrics
-src/broker/                 Broker interface, PaperBroker
+src/broker/                 Broker interface, PaperBroker, AlpacaBroker
 src/trader/                 Trader (live loop) and event-sourced ledger
 src/notify/                 Telegram / console alerts
 src/strategies/             buy-and-hold (baseline), sma-cross, indicators

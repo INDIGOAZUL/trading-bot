@@ -7,6 +7,8 @@
   "scripts": {
     "fetch": "tsx scripts/fetch.ts",
     "fetch:alt": "tsx scripts/fetchAlt.ts",
+    "fetch:stocks": "tsx scripts/fetchStocks.ts",
+    "alpaca:check": "tsx scripts/alpacaCheck.ts",
     "backtest": "tsx scripts/backtest.ts",
     "live": "tsx scripts/live.ts",
     "paper": "tsx scripts/paper.ts",

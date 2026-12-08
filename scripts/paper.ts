@@ -1,5 +1,8 @@
-// npm run paper -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20 --cash=10000
-// Live paper trading: real Binance prices, simulated local account, real ledger.
+// Local simulated account:
+//   npm run paper -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20 --cash=10000
+// Alpaca PAPER account (signals from Binance BTCUSDT candles, orders on Alpaca BTC/USD):
+//   npm run paper -- --broker=alpaca --symbol=BTCUSDT --trade-symbol=BTC/USD --interval=1m --strategy=sma-cross:5:20 --fraction=0.05
+// Live paper trading: real prices, real ledger.
 // Optional alerts: put TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env (never committed).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Candle } from '../src/types.js';
@@ -7,6 +10,8 @@ import { fetchKlines, intervalMs } from '../src/data/binance.js';
 import { KlineStream } from '../src/live/klineStream.js';
 import { makeStrategy } from '../src/strategies/index.js';
 import { PaperBroker } from '../src/broker/paperBroker.js';
+import { AlpacaBroker, credentialsFromEnv } from '../src/broker/alpaca.js';
+import type { Broker } from '../src/broker/types.js';
 import { FileLedger } from '../src/trader/ledger.js';
 import { Trader } from '../src/trader/trader.js';
 import { notifierFromEnv } from '../src/notify/notifier.js';
@@ -17,25 +22,31 @@ const a = parseArgs();
 const symbol = (a['symbol'] ?? 'BTCUSDT').toUpperCase();
 const interval = a['interval'] ?? '1m';
 const strategy = makeStrategy(a['strategy'] ?? 'sma-cross:5:20');
-const tag = `${symbol}-${interval}-${strategy.name}`;
+const brokerName = a['broker'] ?? 'local';
+if (brokerName !== 'local' && brokerName !== 'alpaca') throw new Error('--broker must be local or alpaca');
+const tradeSymbol = a['trade-symbol'] ?? symbol; // symbol as the BROKER knows it (e.g. BTC/USD on Alpaca)
+const tag = `${brokerName}-${tradeSymbol.replace('/', '')}-${interval}-${strategy.name}`;
 const stateFile = `data/paper-${tag}.json`;
 const ledgerFile = `data/ledger-${tag}.jsonl`;
 
 const history: Candle[] = await fetchKlines(symbol, interval, Date.now() - (strategy.warmup + 5) * intervalMs(interval));
 let lastPrice = history[history.length - 1]?.close;
 
-const broker = new PaperBroker({
+const local = new PaperBroker({
   initialCash: Number(a['cash'] ?? 10_000),
   feeRate: Number(a['fee'] ?? 0.001),
   slippageBps: Number(a['slippage'] ?? 5),
-  priceOf: (s) => (s === symbol ? lastPrice : undefined),
+  priceOf: (s) => (s === tradeSymbol ? lastPrice : undefined),
 });
-if (existsSync(stateFile)) broker.restore(JSON.parse(readFileSync(stateFile, 'utf8')));
-const saveBroker = () => writeFileSync(stateFile, JSON.stringify(broker.snapshot()));
+if (brokerName === 'local' && existsSync(stateFile)) local.restore(JSON.parse(readFileSync(stateFile, 'utf8')));
+const broker: Broker = brokerName === 'alpaca' ? new AlpacaBroker(credentialsFromEnv()) : local;
+const saveBroker = () => {
+  if (brokerName === 'local') writeFileSync(stateFile, JSON.stringify(local.snapshot()));
+};
 
 const notifier = notifierFromEnv();
 const trader = new Trader({
-  symbol,
+  symbol: tradeSymbol,
   strategy,
   broker,
   ledger: new FileLedger(ledgerFile),
@@ -45,9 +56,9 @@ const trader = new Trader({
 });
 await trader.start();
 const acct = await broker.getAccount();
-console.log(`${strategy.name} on ${symbol} ${interval} · cash ${acct.cash.toFixed(2)} · position ${trader.position} · ledger ${ledgerFile}`);
+console.log(`${strategy.name} on ${tradeSymbol} via ${broker.name} (signals: ${symbol} ${interval}) · cash ${acct.cash.toFixed(2)} · position ${trader.position} · ledger ${ledgerFile}`);
 if (trader.halted) console.log(`HALTED: ${trader.halted} (inspect the ledger, then delete the files to reset)`);
-await notifier.send(`▶️ paper bot started: ${strategy.name} on ${symbol} ${interval}`);
+await notifier.send(`▶️ paper bot started: ${strategy.name} on ${tradeSymbol} via ${broker.name}`);
 
 const stream = new KlineStream({
   symbol,
@@ -62,7 +73,7 @@ const stream = new KlineStream({
       .then(async () => {
         saveBroker();
         const { cash, positions } = await broker.getAccount();
-        const equity = cash + (positions[symbol] ?? 0) * c.close;
+        const equity = cash + (positions[tradeSymbol.replace('/', '').toUpperCase()] ?? 0) * c.close;
         console.log(`${new Date(c.closeTime).toISOString()} close=${c.close} equity=${equity.toFixed(2)}${trader.halted ? ' HALTED' : ''}`);
       })
       .catch((err: unknown) => console.error('trader error:', err));

@@ -1,4 +1,4 @@
-import type { Account, Broker, Order, OrderRequest } from './types.js';
+import { symbolKey, type Account, type Broker, type Order, type OrderRequest } from './types.js';
 
 export interface PaperBrokerOptions {
   initialCash: number;
@@ -24,6 +24,8 @@ export class PaperBroker implements Broker {
   private readonly orders = new Map<string, Order>();
   private seq = 0;
   private failures = 0;
+  private holdOne = false;
+  private readonly held = new Map<string, OrderRequest>();
 
   constructor(private readonly opts: PaperBrokerOptions) {
     this.cash = opts.initialCash;
@@ -43,6 +45,26 @@ export class PaperBroker implements Broker {
     this.seq = s.seq;
   }
 
+  /**
+   * Test hook: make the next buy/sell stay "accepted" (like a stock order placed
+   * while the market is closed) until fillPending() is called.
+   */
+  holdNext(): void {
+    this.holdOne = true;
+  }
+
+  /** Test hook: fill every held order at the current price; `fraction` < 1 simulates a partial fill then cancel. */
+  fillPending(fraction = 1): void {
+    for (const [id, o] of this.orders) {
+      if (o.status !== 'accepted') continue;
+      const req = this.held.get(id)!;
+      const partial = fraction < 1 ? { ...req, notional: req.notional === undefined ? undefined : req.notional * fraction, qty: req.qty === undefined ? undefined : req.qty * fraction } : req;
+      const done = this.execute(partial as OrderRequest);
+      this.orders.set(id, { ...done, brokerOrderId: o.brokerOrderId, status: fraction < 1 && done.status === 'filled' ? 'canceled' : done.status });
+      this.held.delete(id);
+    }
+  }
+
   /** Test hook: the next `n` submits execute but then throw as if the reply was lost. */
   failNext(n = 1): void {
     this.failures = n;
@@ -52,7 +74,14 @@ export class PaperBroker implements Broker {
     const existing = this.orders.get(req.clientOrderId);
     if (existing) return { ...existing };
 
-    const order = this.execute(req);
+    let order: Order;
+    if (this.holdOne) {
+      this.holdOne = false;
+      this.held.set(req.clientOrderId, req);
+      order = { clientOrderId: req.clientOrderId, brokerOrderId: `paper-${++this.seq}`, symbol: req.symbol, side: req.side, status: 'accepted', filledQty: 0, avgPrice: 0, fee: 0, submittedAt: (this.opts.now ?? Date.now)() };
+    } else {
+      order = this.execute(req);
+    }
     this.orders.set(req.clientOrderId, order);
     if (this.failures > 0) {
       this.failures--;
@@ -87,11 +116,12 @@ export class PaperBroker implements Broker {
       const fee = notional * this.opts.feeRate;
       const qty = (notional - fee) / fill;
       this.cash -= notional;
-      this.positions[req.symbol] = (this.positions[req.symbol] ?? 0) + qty;
+      this.positions[symbolKey(req.symbol)] = (this.positions[symbolKey(req.symbol)] ?? 0) + qty;
       return { ...base, status: 'filled', filledQty: qty, avgPrice: fill, fee, filledAt: now };
     }
 
-    const held = this.positions[req.symbol] ?? 0;
+    const key = symbolKey(req.symbol);
+    const held = this.positions[key] ?? 0;
     const qty = req.qty ?? 0;
     if (!(qty > 0)) return reject('sell needs a positive qty');
     if (qty > held + 1e-12) return reject(`insufficient position: ${held} < ${qty}`);
@@ -100,8 +130,8 @@ export class PaperBroker implements Broker {
     const fee = gross * this.opts.feeRate;
     this.cash += gross - fee;
     const left = held - qty;
-    if (left > 1e-12) this.positions[req.symbol] = left;
-    else delete this.positions[req.symbol];
+    if (left > 1e-12) this.positions[key] = left;
+    else delete this.positions[key];
     return { ...base, status: 'filled', filledQty: qty, avgPrice: fill, fee, filledAt: now };
   }
 }

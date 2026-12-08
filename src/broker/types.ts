@@ -4,7 +4,17 @@
  */
 
 export type Side = 'buy' | 'sell';
-export type OrderStatus = 'accepted' | 'filled' | 'rejected';
+/**
+ * accepted = still working at the broker (e.g. waiting for the market to open);
+ * filled / rejected / canceled are final. A canceled order may be PARTIALLY
+ * filled, so position changes always come from filledQty, never from the status.
+ */
+export type OrderStatus = 'accepted' | 'filled' | 'rejected' | 'canceled';
+
+/** Canonical key for a symbol: "BTC/USD" and "BTCUSD" are the same asset. */
+export const symbolKey = (symbol: string): string => symbol.replace('/', '').toUpperCase();
+
+export const isFinal = (s: OrderStatus): boolean => s !== 'accepted';
 
 export interface OrderRequest {
   /**
