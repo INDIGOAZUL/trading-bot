@@ -22,6 +22,8 @@ export interface TraderOptions {
    * Anything larger, or a surplus, still halts. Default 0 (no adjustment).
    */
   feeTolerance?: number;
+  /** Smallest buy worth sending (quote currency). Below it the signal is recorded but no order is placed. Default 1. */
+  minNotional?: number;
   retries?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -124,7 +126,9 @@ export class Trader {
     const holding = this.state.qty > 0;
     if (signal === 'buy' && !holding) {
       const { cash } = await this.o.broker.getAccount();
-      await this.place({ clientOrderId: this.orderId(last, 'buy'), symbol: this.o.symbol, side: 'buy', notional: cash * this.o.positionFraction });
+      const notional = cash * this.o.positionFraction;
+      if (!(notional >= (this.o.minNotional ?? 1))) return; // nothing worth buying with: no order, no cap used
+      await this.place({ clientOrderId: this.orderId(last, 'buy'), symbol: this.o.symbol, side: 'buy', notional });
     } else if (signal === 'sell' && holding) {
       await this.place({ clientOrderId: this.orderId(last, 'sell'), symbol: this.o.symbol, side: 'sell', qty: this.state.qty });
     }

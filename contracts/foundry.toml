@@ -9,3 +9,7 @@ fuzz = { runs = 512 }
 
 [rpc_endpoints]
 mainnet = "${ETH_RPC_URL}"
+sepolia = "https://ethereum-sepolia-rpc.publicnode.com"
+
+[etherscan]
+sepolia = { key = "${ETHERSCAN_API_KEY}", chain = 11155111 }

@@ -19,6 +19,7 @@ order reconciliation and on-chain execution on EVM.
 | 2b-2 | Alpaca adapter (paper only, enforced), pending/partial fills, stock data from Alpaca, symbol normalization | ✅ done |
 | 3a | Solidity `SwapExecutor` (Foundry): bounded on-chain execution on Uniswap V3; unit, fuzz and mainnet-fork tests | ✅ done |
 | 3b | TypeScript bot trades through the contract with viem (`OnchainBroker`): on-chain idempotency, simulate-before-send, Anvil-fork demo on real Uniswap | ✅ done |
+| 3c | Sepolia testnet: Foundry deploy script (owner in an encrypted keystore, bot key only in `.env`), bot in `--network=sepolia` mode, read-only status script | ✅ ready (rehearsed on a Sepolia fork) |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -331,3 +332,35 @@ Note: Anvil's default accounts are public test keys and only used locally.
 The contract also passes `forge lint` with zero warnings. Each finding was fixed
 (lock first in `withdraw`, event before the transfer, `vm.getBlockTimestamp()` in
 tests) or suppressed inline with the reason written next to it.
+
+## Public testnet (Phase 3c): Sepolia
+
+Two separate wallets, as the contract intends:
+
+| Wallet | Holds | Where the key lives |
+|---|---|---|
+| **Owner** (cold) | deploys, sets limits, withdraws, unpauses | encrypted Foundry keystore (`cast wallet new --eoa sepolia-owner`), password-protected, never in a file in plain text |
+| **Bot** (hot) | can only call `swap()` inside the limits, pays gas | `SEPOLIA_BOT_KEY` in the git-ignored `.env` |
+
+```bash
+cd contracts
+SEPOLIA_BOT_ADDRESS=0x... forge script script/Deploy.s.sol --rpc-url sepolia --account sepolia-owner --broadcast
+cd ..
+npm run sepolia:status    # read-only: contract, balances, bot gas, and whether .env's key matches the operator
+npm run paper -- --broker=onchain --network=sepolia --symbol=ETHUSDT --trade-symbol=WETH/USDC --interval=1m --strategy=buy-and-hold --fraction=0.5
+```
+
+The deploy script refuses any chain but Sepolia and sets testnet-sized caps
+(20 USDC / 0.01 WETH per swap). The bot reads the contract address from Foundry's
+broadcast record, never from a hand-typed value, and refuses to start if its key
+is not the contract's operator.
+
+Honest caveat: Sepolia pools have thin test liquidity and **prices that do not
+track the market** (about 45,800 USDC per WETH when ETH traded near 1,430).
+Sepolia demonstrates execution and safety on a public chain, not trading returns.
+
+Rehearsal: before using real testnet keys, the whole flow ran on a local fork of
+Sepolia with Anvil's public test keys: deploy, fund, buy through the contract,
+restart without a duplicate order. It found one more bug, fixed test-first: with
+no cash the bot sent a zero-sized order every candle, which would have used up
+the daily order limit and halted it. Buys below `minNotional` are now skipped.

@@ -292,3 +292,17 @@ describe('concurrent candles', () => {
     expect(await trader.reconcile()).toBe(true);
   });
 });
+
+describe('nothing to buy with', () => {
+  it('a buy signal with no cash places no order and does not use up the daily limit', async () => {
+    const broker = new PaperBroker({ initialCash: 0, feeRate: 0, slippageBps: 0, priceOf: () => 100 });
+    const ledger = new MemoryLedger();
+    const strategy = manual();
+    strategy.next = 'buy';
+    const trader = new Trader({ symbol: 'BTCUSDT', strategy, broker, ledger, notifier: { send: async () => {} }, positionFraction: 1, maxOrdersPerDay: 2, sleep: async () => {} });
+    await trader.start();
+    for (let i = 0; i < 4; i++) await trader.onCandle(upTo(i));
+    expect(ledger.events().filter((e) => e.type === 'order_submitted')).toHaveLength(0);
+    expect(trader.halted).toBeNull();
+  });
+});
