@@ -19,7 +19,11 @@ export type LedgerEvent =
   | { type: 'order_pending'; t: number; order: Order }
   | { type: 'order_error'; t: number; clientOrderId: string; error: string }
   | { type: 'reconcile'; t: number; ok: boolean; expectedQty: number; brokerQty: number }
-  | { type: 'halt'; t: number; reason: string };
+  | { type: 'halt'; t: number; reason: string }
+  /** Position corrected to the broker's number (e.g. a fee taken in the asset). */
+  | { type: 'adjust'; t: number; from: number; to: number; reason: string }
+  /** A human reviewed a halt and allowed trading again. */
+  | { type: 'resume'; t: number; note: string };
 
 export interface Ledger {
   append(e: LedgerEvent): void;
@@ -83,6 +87,12 @@ export function replay(events: readonly LedgerEvent[], symbol: string): LedgerSt
         break;
       case 'halt':
         s.halted = e.reason;
+        break;
+      case 'adjust':
+        s.qty = e.to;
+        break;
+      case 'resume':
+        s.halted = null;
         break;
       default:
         break;

@@ -15,6 +15,13 @@ export interface TraderOptions {
   maxOrdersPerDay: number;
   /** Relative position mismatch tolerated by reconciliation (rounding). */
   reconcileTolerance?: number;
+  /**
+   * Brokers that take fees out of the purchased asset (Alpaca crypto) leave the
+   * account holding slightly LESS than the filled quantity. A shortfall up to this
+   * fraction is accepted as a fee: the ledger is adjusted, logged and alerted.
+   * Anything larger, or a surplus, still halts. Default 0 (no adjustment).
+   */
+  feeTolerance?: number;
   retries?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -68,25 +75,28 @@ export class Trader {
    * `afterRestart`: an in-flight order the broker has never heard of was never
    * sent (crash before the request), so it is dropped from the in-flight set.
    */
-  async settle(afterRestart = false): Promise<void> {
+  async settle(afterRestart = false): Promise<number> {
+    let settled = 0;
     for (const [id, req] of [...this.state.inFlight]) {
       const order = await this.o.broker.getOrder(id).catch(() => undefined);
       if (order && isFinal(order.status)) {
         this.record(order);
         await this.announce(order);
+        settled++;
       } else if (!order && afterRestart) {
         this.event({ type: 'order_error', t: this.now(), clientOrderId: id, error: `in-flight ${req.side} never reached the broker; dropped` });
         this.state.inFlight.delete(id);
       }
     }
+    return settled;
   }
 
   /** Call once per CLOSED candle with the history up to and including it. */
   async onCandle(history: readonly Candle[]): Promise<void> {
     const last = history[history.length - 1];
     if (!last || this.state.halted) return;
-    await this.settle();
-    if (this.pending > 0) return; // never stack a new decision on an unfinished order
+    if ((await this.settle()) > 0) await this.reconcile(); // a late fill must be checked too
+    if (this.state.halted || this.pending > 0) return; // never stack a new decision on an unfinished order
     if (last.openTime <= this.state.lastCandleOpenTime) return; // already decided on this candle
 
     const signal = history.length >= this.o.strategy.warmup ? this.o.strategy.onCandle(history) : 'hold';
@@ -178,10 +188,26 @@ export class Trader {
     const brokerQty = positions[symbolKey(this.o.symbol)] ?? 0;
     const expectedQty = this.state.qty;
     const tol = this.o.reconcileTolerance ?? 1e-6;
-    const ok = Math.abs(brokerQty - expectedQty) <= tol * Math.max(1, Math.abs(expectedQty));
+    let ok = Math.abs(brokerQty - expectedQty) <= tol * Math.max(1, Math.abs(expectedQty));
+    const feeTol = this.o.feeTolerance ?? 0;
+    if (!ok && feeTol > 0 && brokerQty < expectedQty && brokerQty > 0 && expectedQty - brokerQty <= feeTol * expectedQty) {
+      const reason = `fee taken in the asset (${(((expectedQty - brokerQty) / expectedQty) * 100).toFixed(3)}%)`;
+      this.event({ type: 'adjust', t: this.now(), from: expectedQty, to: brokerQty, reason });
+      this.state.qty = brokerQty;
+      await this.o.notifier.send(`[${this.o.broker.name}] position adjusted ${expectedQty} → ${brokerQty}: ${reason}`);
+      ok = true;
+    }
     this.event({ type: 'reconcile', t: this.now(), ok, expectedQty, brokerQty });
     if (!ok && !this.state.halted) await this.halt(`reconciliation mismatch: ledger ${expectedQty}, broker ${brokerQty}`);
     return ok;
+  }
+
+  /** Explicit human acknowledgement of a halt. Recorded in the ledger. */
+  async resume(note: string): Promise<void> {
+    if (!this.state.halted) return;
+    this.event({ type: 'resume', t: this.now(), note: `${note} (was: ${this.state.halted})` });
+    this.state.halted = null;
+    await this.o.notifier.send(`▶️ RESUMED ${this.o.symbol}: ${note}`);
   }
 
   private async halt(reason: string): Promise<void> {

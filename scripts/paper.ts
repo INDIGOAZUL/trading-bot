@@ -53,11 +53,17 @@ const trader = new Trader({
   notifier,
   positionFraction: Number(a['fraction'] ?? 1),
   maxOrdersPerDay: Number(a['max-orders'] ?? 20),
+  // Alpaca takes crypto fees out of the asset: accept up to 0.5% shortfall as fees.
+  feeTolerance: brokerName === 'alpaca' && tradeSymbol.includes('/') ? 0.005 : 0,
 });
 await trader.start();
+if (a['resume'] === 'yes' && trader.halted) {
+  await trader.resume('operator reviewed the halt and resumed (--resume=yes)');
+  await trader.reconcile();
+}
 const acct = await broker.getAccount();
 console.log(`${strategy.name} on ${tradeSymbol} via ${broker.name} (signals: ${symbol} ${interval}) · cash ${acct.cash.toFixed(2)} · position ${trader.position} · ledger ${ledgerFile}`);
-if (trader.halted) console.log(`HALTED: ${trader.halted} (inspect the ledger, then delete the files to reset)`);
+if (trader.halted) console.log(`HALTED: ${trader.halted}\nInspect the ledger; if it is safe, restart with --resume=yes.`);
 await notifier.send(`▶️ paper bot started: ${strategy.name} on ${tradeSymbol} via ${broker.name}`);
 
 const stream = new KlineStream({

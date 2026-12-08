@@ -9,8 +9,10 @@ import type { Account, Broker, Order, OrderRequest, OrderStatus } from './types.
  *  - Crypto symbols are "BTC/USD" in orders but "BTCUSD" in positions; both are
  *    normalized by removing the slash.
  *  - Stock orders use time_in_force "day", crypto "gtc".
- *  - Fees: stock trades are commission-free; crypto fees are charged in the asset
- *    and already reflected in filled quantities, so `fee` is reported as 0.
+ *  - Fees: stock trades are commission-free. Crypto fees are taken out of the
+ *    purchased asset AFTER the fill: filled_qty is gross, the position ends up
+ *    slightly smaller (found in a live paper run: 0.25%). `fee` is reported as 0
+ *    and the Trader's feeTolerance reconciles the difference explicitly.
  */
 
 export const ALPACA_PAPER_URL = 'https://paper-api.alpaca.markets';

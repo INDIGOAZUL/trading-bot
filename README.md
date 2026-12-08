@@ -200,6 +200,16 @@ closed candle ─► Strategy ─► Trader ─► Broker (PaperBroker today, Al
 | Restart | State is rebuilt by replaying the ledger; old candles are ignored | `after a restart, state comes back from the ledger` |
 | Account changed behind the bot's back | Ledger and broker disagree → halt + alert, no more trading | `halts and alerts when the broker disagrees` |
 | Runaway loop | Hard cap on orders per day → halt | `enforces the daily order limit` |
+| Order accepted but not filled yet (market closed) | No new decisions and no reconciliation until it is final; partial fills counted from filled quantity | `waits for an accepted order…`, `a partial fill…` |
+| Broker takes the fee out of the asset | A shortfall within `feeTolerance` is booked as an explicit `adjust` event and alerted; anything else halts | `a small shortfall is adjusted as a fee…` |
+| Any halt | Survives restarts; trading resumes only with an explicit, logged human `--resume=yes` | `a halt survives restarts until a human resumes it` |
+
+**A real incident, caught by design.** The first live run on Alpaca's paper
+account bought 0.103098 BTC. On restart, reconciliation found 0.102840 at the
+broker and halted: Alpaca charges its crypto fee (0.25%) in the asset after the
+fill, which the adapter had wrongly assumed was already netted. Nothing was
+traded on the bad state; the fix is the explicit fee adjustment above, and the
+resume was recorded in the ledger.
 
 ```bash
 cp .env.example .env    # Alpaca paper keys + optional Telegram alerts (never committed)

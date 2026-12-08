@@ -159,6 +159,9 @@ describe('Trader with orders that are not filled immediately', () => {
     broker.fillPending();
     await t.trader.onCandle(upTo(2));
     expect(t.trader.pending).toBe(0);
+    const last = [...t.ledger.events()].reverse().find((e) => e.type === 'reconcile');
+    expect(last).toMatchObject({ ok: true }); // reconciled right after the late fill
+    expect((last as { expectedQty: number }).expectedQty).toBeGreaterThan(0);
     expect(t.trader.position).toBeCloseTo((await broker.getAccount()).positions['BTCUSDT']!);
     expect(await t.trader.reconcile()).toBe(true);
   });
@@ -210,5 +213,56 @@ describe('symbol normalization', () => {
     expect((await broker.getAccount()).positions).toEqual({ BTCUSD: 5 });
     expect(trader.position).toBe(5);
     expect(await trader.reconcile()).toBe(true);
+  });
+});
+
+describe('fees taken in the asset, and human resume', () => {
+  function shrinkPosition(broker: PaperBroker, symbol: string, factor: number) {
+    const snap = broker.snapshot();
+    snap.positions[symbol] = snap.positions[symbol]! * factor;
+    broker.restore(snap);
+  }
+
+  it('a small shortfall is adjusted as a fee when feeTolerance allows it', async () => {
+    const t = setup();
+    const broker = t.broker as PaperBroker;
+    const trader = new Trader({ symbol: 'BTCUSDT', strategy: t.strategy, broker, ledger: t.ledger, notifier: { send: async (m) => void t.alerts.push(m) }, positionFraction: 1, maxOrdersPerDay: 5, feeTolerance: 0.005, sleep: async () => {} });
+    await trader.start();
+    t.strategy.next = 'buy';
+    await trader.onCandle(upTo(0));
+    shrinkPosition(broker, 'BTCUSDT', 0.9975); // 0.25% fee in the asset
+    expect(await trader.reconcile()).toBe(true);
+    expect(trader.halted).toBeNull();
+    expect(trader.position).toBeCloseTo((await broker.getAccount()).positions['BTCUSDT']!);
+    expect(t.ledger.events().some((e) => e.type === 'adjust')).toBe(true);
+    expect(replay(t.ledger.events(), 'BTCUSDT').qty).toBeCloseTo(trader.position); // survives restart
+  });
+
+  it('a shortfall above the tolerance still halts', async () => {
+    const t = setup();
+    const broker = t.broker as PaperBroker;
+    const trader = new Trader({ symbol: 'BTCUSDT', strategy: t.strategy, broker, ledger: t.ledger, notifier: { send: async () => {} }, positionFraction: 1, maxOrdersPerDay: 5, feeTolerance: 0.005, sleep: async () => {} });
+    await trader.start();
+    t.strategy.next = 'buy';
+    await trader.onCandle(upTo(0));
+    shrinkPosition(broker, 'BTCUSDT', 0.98);
+    expect(await trader.reconcile()).toBe(false);
+    expect(trader.halted).toMatch(/mismatch/);
+  });
+
+  it('a halt survives restarts until a human resumes it, and the resume is recorded', async () => {
+    const t = setup();
+    await t.trader.start();
+    t.strategy.next = 'buy';
+    await t.trader.onCandle(upTo(0));
+    await t.broker.submitOrder({ clientOrderId: 'by-hand', symbol: 'BTCUSDT', side: 'sell', qty: 1 });
+    await t.trader.reconcile();
+    const t2 = setup({ broker: t.broker, ledger: t.ledger });
+    await t2.trader.start();
+    expect(t2.trader.halted).not.toBeNull();
+    await t2.trader.resume('checked: manual sale was mine');
+    expect(t2.trader.halted).toBeNull();
+    expect(replay(t.ledger.events(), 'BTCUSDT').halted).toBeNull();
+    expect(t.ledger.events().some((e) => e.type === 'resume')).toBe(true);
   });
 });
