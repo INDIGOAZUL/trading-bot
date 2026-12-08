@@ -31,6 +31,11 @@ contract SwapExecutorForkTest is Test {
     address owner = makeAddr("owner");
     address bot = makeAddr("bot");
     SwapExecutor ex;
+    uint256 private idSeq;
+
+    function nextId() internal returns (bytes32) {
+        return bytes32(++idSeq);
+    }
 
     function setUp() public {
         string memory rpc = vm.envOr("ETH_RPC_URL", string(""));
@@ -53,7 +58,7 @@ contract SwapExecutorForkTest is Test {
         uint256 quoted = _quote(1 ether);
         uint256 minOut = (quoted * 9950) / 10000;
         vm.prank(bot);
-        uint256 got = ex.swap(WETH, USDC, FEE, 1 ether, minOut, block.timestamp + 60);
+        uint256 got = ex.swap(nextId(), WETH, USDC, FEE, 1 ether, minOut, block.timestamp + 60);
         emit log_named_decimal_uint("quoted USDC for 1 WETH", quoted, 6);
         emit log_named_decimal_uint("received USDC        ", got, 6);
         assertGe(got, minOut);
@@ -65,7 +70,7 @@ contract SwapExecutorForkTest is Test {
         uint256 quoted = _quote(1 ether);
         vm.prank(bot);
         vm.expectRevert(); // the pool cannot pay 10% more than the quote
-        ex.swap(WETH, USDC, FEE, 1 ether, (quoted * 110) / 100, block.timestamp + 60);
+        ex.swap(nextId(), WETH, USDC, FEE, 1 ether, (quoted * 110) / 100, block.timestamp + 60);
         assertEq(IERC20(WETH).balanceOf(address(ex)), 10 ether, "nothing moved");
     }
 
@@ -73,6 +78,6 @@ contract SwapExecutorForkTest is Test {
         deal(USDC, address(ex), 1_000e6);
         vm.prank(bot);
         vm.expectRevert(abi.encodeWithSelector(SwapExecutor.AmountTooLarge.selector, 1_000e6, 0));
-        ex.swap(USDC, WETH, FEE, 1_000e6, 1, block.timestamp + 60);
+        ex.swap(nextId(), USDC, WETH, FEE, 1_000e6, 1, block.timestamp + 60);
     }
 }

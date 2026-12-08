@@ -43,9 +43,14 @@ contract SwapExecutor {
     /// token => max amountIn per swap (0 = token cannot be sold)
     mapping(address => uint256) public maxAmountIn;
 
+    /// orderId => already executed. On-chain idempotency: a retried or replayed
+    /// order with the same id can never execute twice.
+    mapping(bytes32 => bool) public executed;
+
     uint256 private locked = 1;
 
     event Swapped(
+        bytes32 indexed orderId,
         address indexed tokenIn,
         address indexed tokenOut,
         uint24 fee,
@@ -73,6 +78,7 @@ contract SwapExecutor {
     error Reentrancy();
     error TokenCallFailed(address token);
     error ZeroAddress();
+    error DuplicateOrder(bytes32 orderId);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -86,6 +92,8 @@ contract SwapExecutor {
         locked = 1;
     }
 
+    // operator_ may be zero on purpose: deploy with no bot, enable it later.
+    // forge-lint: disable-next-line(missing-zero-check)
     constructor(address owner_, address operator_, ISwapRouter02 router_) {
         if (owner_ == address(0) || address(router_) == address(0)) revert ZeroAddress();
         owner = owner_;
@@ -96,6 +104,8 @@ contract SwapExecutor {
 
     // ---------------------------------------------------------------- owner
 
+    /// Setting address(0) is the intended way to disable the bot entirely.
+    // forge-lint: disable-next-line(missing-zero-check)
     function setOperator(address operator_) external onlyOwner {
         operator = operator_;
         emit OperatorChanged(operator_);
@@ -114,10 +124,10 @@ contract SwapExecutor {
     }
 
     /// Only the owner can take funds out. The operator never can.
-    function withdraw(address token, address to, uint256 amount) external onlyOwner nonReentrant {
+    function withdraw(address token, address to, uint256 amount) external nonReentrant onlyOwner {
         if (to == address(0)) revert ZeroAddress();
+        emit Withdrawn(token, to, amount); // a failed transfer reverts and removes the event too
         _call(token, abi.encodeWithSignature("transfer(address,uint256)", to, amount));
-        emit Withdrawn(token, to, amount);
     }
 
     // ---------------------------------------------------------------- both
@@ -132,6 +142,7 @@ contract SwapExecutor {
 
     /// @notice Swap `amountIn` of tokenIn held by this contract for at least `minAmountOut` of tokenOut.
     function swap(
+        bytes32 orderId,
         address tokenIn,
         address tokenOut,
         uint24 fee,
@@ -141,6 +152,9 @@ contract SwapExecutor {
     ) external nonReentrant returns (uint256 received) {
         if (msg.sender != operator) revert NotOperator();
         if (paused) revert IsPaused();
+        if (executed[orderId]) revert DuplicateOrder(orderId);
+        // A validator can shift the timestamp by seconds; deadlines are minutes, so that is harmless.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert Expired();
         if (tokenIn == tokenOut) revert SameToken();
         if (!allowed[tokenIn]) revert TokenNotAllowed(tokenIn);
@@ -149,12 +163,18 @@ contract SwapExecutor {
         if (amountIn > maxAmountIn[tokenIn]) revert AmountTooLarge(amountIn, maxAmountIn[tokenIn]);
         if (minAmountOut == 0) revert ZeroMinOut(); // "any price is fine" is never fine
 
+        // Effects before interactions: mark first (a revert below undoes it too).
+        executed[orderId] = true;
+
         uint256 before = IERC20(tokenOut).balanceOf(address(this));
 
         // Approve exactly what this swap needs, then reset: no standing allowance.
         // (Set to 0 first for tokens like USDT that reject changing a non-zero allowance.)
         _call(tokenIn, abi.encodeWithSignature("approve(address,uint256)", address(router), 0));
         _call(tokenIn, abi.encodeWithSignature("approve(address,uint256)", address(router), amountIn));
+        // Return value ignored ON PURPOSE: we measure our own balance below instead of trusting it.
+        // Re-entry here is blocked by nonReentrant (see test_reentrancyBlocked).
+        // forge-lint: disable-start(unused-return, reentrancy-no-eth)
         router.exactInputSingle(
             ISwapRouter02.ExactInputSingleParams({
                 tokenIn: tokenIn,
@@ -166,19 +186,24 @@ contract SwapExecutor {
                 sqrtPriceLimitX96: 0
             })
         );
+        // forge-lint: disable-end(unused-return, reentrancy-no-eth)
         _call(tokenIn, abi.encodeWithSignature("approve(address,uint256)", address(router), 0));
 
         // Defense in depth: measure what actually arrived, do not trust the router's return value.
         received = IERC20(tokenOut).balanceOf(address(this)) - before;
         if (received < minAmountOut) revert InsufficientOutput(received, minAmountOut);
 
-        emit Swapped(tokenIn, tokenOut, fee, amountIn, received, minAmountOut);
+        // Must come after the swap: it reports the measured output. The lock prevents reordering.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit Swapped(orderId, tokenIn, tokenOut, fee, amountIn, received, minAmountOut);
     }
 
     // ---------------------------------------------------------------- internal
 
     /// Works with tokens that return true, return nothing (USDT), or revert.
     function _call(address token, bytes memory data) private {
+        // Only called from nonReentrant functions; tokens are owner-allowlisted.
+        // forge-lint: disable-next-line(reentrancy-no-eth)
         (bool ok, bytes memory ret) = token.call(data);
         if (!ok || (ret.length != 0 && !abi.decode(ret, (bool))) || token.code.length == 0) {
             revert TokenCallFailed(token);

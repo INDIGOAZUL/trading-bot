@@ -266,3 +266,29 @@ describe('fees taken in the asset, and human resume', () => {
     expect(t.ledger.events().some((e) => e.type === 'resume')).toBe(true);
   });
 });
+
+describe('concurrent candles', () => {
+  it('two candles delivered back-to-back never place two buys (calls are serialized)', async () => {
+    const paper = new PaperBroker({ initialCash: 1000, feeRate: 0, slippageBps: 0, priceOf: () => 100 });
+    // A slow broker, like a blockchain: every call takes a while.
+    const slow: Broker = {
+      name: 'slow',
+      submitOrder: async (r) => (await new Promise((ok) => setTimeout(ok, 20)), paper.submitOrder(r)),
+      getOrder: async (id) => (await new Promise((ok) => setTimeout(ok, 20)), paper.getOrder(id)),
+      getAccount: async () => (await new Promise((ok) => setTimeout(ok, 20)), paper.getAccount()),
+    };
+    const ledger = new MemoryLedger();
+    const strategy = manual();
+    strategy.next = 'buy';
+    const trader = new Trader({ symbol: 'BTCUSDT', strategy, broker: slow, ledger, notifier: { send: async () => {} }, positionFraction: 0.5, maxOrdersPerDay: 10, sleep: async () => {} });
+    await trader.start();
+    const history = [...upTo(0)];
+    const first = trader.onCandle(history); // not awaited, like the live stream callback
+    history.push(candles[1]!); // the caller keeps mutating its array
+    const second = trader.onCandle(history);
+    await Promise.all([first, second]);
+    expect(ledger.events().filter((e) => e.type === 'order_submitted')).toHaveLength(1);
+    expect(ledger.events().filter((e) => e.type === 'signal').map((e) => (e as { candleOpenTime: number }).candleOpenTime)).toEqual([candles[0]!.openTime, candles[1]!.openTime]);
+    expect(await trader.reconcile()).toBe(true);
+  });
+});

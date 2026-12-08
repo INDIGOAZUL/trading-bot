@@ -2,6 +2,8 @@
 //   npm run paper -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20 --cash=10000
 // Alpaca PAPER account (signals from Binance BTCUSDT candles, orders on Alpaca BTC/USD):
 //   npm run paper -- --broker=alpaca --symbol=BTCUSDT --trade-symbol=BTC/USD --interval=1m --strategy=sma-cross:5:20 --fraction=0.05
+// Local Anvil fork through the SwapExecutor contract (run `npm run onchain:setup` first):
+//   npm run paper -- --broker=onchain --symbol=ETHUSDT --trade-symbol=WETH/USDC --interval=1m --strategy=buy-and-hold --fraction=0.1
 // Live paper trading: real prices, real ledger.
 // Optional alerts: put TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env (never committed).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -12,6 +14,11 @@ import { makeStrategy } from '../src/strategies/index.js';
 import { PaperBroker } from '../src/broker/paperBroker.js';
 import { AlpacaBroker, credentialsFromEnv } from '../src/broker/alpaca.js';
 import type { Broker } from '../src/broker/types.js';
+import { OnchainBroker, uniswapQuoter } from '../src/broker/onchain.js';
+import { MAINNET } from '../src/chain/addresses.js';
+import { anvilAccount } from '../src/chain/anvil.js';
+import { createPublicClient, createWalletClient, http, type Address } from 'viem';
+import { foundry } from 'viem/chains';
 import { FileLedger } from '../src/trader/ledger.js';
 import { Trader } from '../src/trader/trader.js';
 import { notifierFromEnv } from '../src/notify/notifier.js';
@@ -23,9 +30,11 @@ const symbol = (a['symbol'] ?? 'BTCUSDT').toUpperCase();
 const interval = a['interval'] ?? '1m';
 const strategy = makeStrategy(a['strategy'] ?? 'sma-cross:5:20');
 const brokerName = a['broker'] ?? 'local';
-if (brokerName !== 'local' && brokerName !== 'alpaca') throw new Error('--broker must be local or alpaca');
+if (!['local', 'alpaca', 'onchain'].includes(brokerName)) throw new Error('--broker must be local, alpaca or onchain');
 const tradeSymbol = a['trade-symbol'] ?? symbol; // symbol as the BROKER knows it (e.g. BTC/USD on Alpaca)
-const tag = `${brokerName}-${tradeSymbol.replace('/', '')}-${interval}-${strategy.name}`;
+// On-chain ledgers belong to ONE deployment of the contract (see onchain:setup).
+const deployment = brokerName === 'onchain' && existsSync('data/onchain-deploy.json') ? `-${(JSON.parse(readFileSync('data/onchain-deploy.json', 'utf8')) as { deploymentId?: string }).deploymentId ?? 'legacy'}` : '';
+const tag = `${brokerName}${deployment}-${tradeSymbol.replace('/', '')}-${interval}-${strategy.name}`;
 const stateFile = `data/paper-${tag}.json`;
 const ledgerFile = `data/ledger-${tag}.jsonl`;
 
@@ -39,7 +48,24 @@ const local = new PaperBroker({
   priceOf: (s) => (s === tradeSymbol ? lastPrice : undefined),
 });
 if (brokerName === 'local' && existsSync(stateFile)) local.restore(JSON.parse(readFileSync(stateFile, 'utf8')));
-const broker: Broker = brokerName === 'alpaca' ? new AlpacaBroker(credentialsFromEnv()) : local;
+function onchainBroker(): Broker {
+  if (!existsSync('data/onchain-deploy.json')) throw new Error('Run `npm run onchain:setup` first (with Anvil running).');
+  const d = JSON.parse(readFileSync('data/onchain-deploy.json', 'utf8')) as { rpc: string; executor: Address; fromBlock: string };
+  const publicClient = createPublicClient({ chain: foundry, transport: http(d.rpc) });
+  return new OnchainBroker({
+    publicClient,
+    walletClient: createWalletClient({ account: anvilAccount(1), chain: foundry, transport: http(d.rpc) }),
+    executor: d.executor,
+    symbol: tradeSymbol,
+    base: { address: MAINNET.weth, decimals: 18 },
+    quote: { address: MAINNET.usdc, decimals: 6 },
+    fee: 500,
+    quoteFn: uniswapQuoter(publicClient, MAINNET.quoter),
+    slippageBps: Number(a['max-slippage-bps'] ?? 50),
+    fromBlock: BigInt(d.fromBlock),
+  });
+}
+const broker: Broker = brokerName === 'alpaca' ? new AlpacaBroker(credentialsFromEnv()) : brokerName === 'onchain' ? onchainBroker() : local;
 const saveBroker = () => {
   if (brokerName === 'local') writeFileSync(stateFile, JSON.stringify(local.snapshot()));
 };

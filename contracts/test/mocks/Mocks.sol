@@ -44,6 +44,7 @@ contract MockRouter {
     uint256 public rate = 2e18; // 1 in -> 2 out
     bool public lie; // report the promised amount but pay less
     bool public reenter; // try to call back into the executor
+    bytes4 public reentryError; // selector of the error the nested call hit
 
     function setRate(uint256 r) external {
         rate = r;
@@ -61,10 +62,13 @@ contract MockRouter {
         MockToken(p.tokenIn).transferFrom(msg.sender, address(this), p.amountIn);
         out = (p.amountIn * rate) / 1e18;
         if (reenter) {
-            (bool ok,) = msg.sender
+            // Use the executor's REAL swap signature, so the only thing that can stop
+            // this nested call is the reentrancy lock. Record exactly why it failed.
+            (bool ok, bytes memory err) = msg.sender
                 .call(
                     abi.encodeWithSignature(
-                        "swap(address,address,uint24,uint256,uint256,uint256)",
+                        "swap(bytes32,address,address,uint24,uint256,uint256,uint256)",
+                        bytes32(uint256(999)),
                         p.tokenIn,
                         p.tokenOut,
                         p.fee,
@@ -74,6 +78,7 @@ contract MockRouter {
                     )
                 );
             require(!ok, "reentry should fail");
+            reentryError = bytes4(err);
         }
         if (!lie) require(out >= p.amountOutMinimum, "Too little received");
         MockToken(p.tokenOut).mint(p.recipient, lie ? out / 2 : out);

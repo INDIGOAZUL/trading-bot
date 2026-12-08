@@ -13,6 +13,11 @@ contract SwapExecutorTest is Test {
     MockToken weth;
     MockRouter router;
     SwapExecutor ex;
+    uint256 private idSeq;
+
+    function nextId() internal returns (bytes32) {
+        return bytes32(++idSeq);
+    }
 
     function setUp() public {
         usdc = new MockToken();
@@ -28,7 +33,7 @@ contract SwapExecutorTest is Test {
 
     function _swap(uint256 amountIn, uint256 minOut) internal returns (uint256) {
         vm.prank(bot);
-        return ex.swap(address(usdc), address(weth), 500, amountIn, minOut, block.timestamp);
+        return ex.swap(nextId(), address(usdc), address(weth), 500, amountIn, minOut, block.timestamp);
     }
 
     function test_operatorSwapsWithinLimits() public {
@@ -39,10 +44,30 @@ contract SwapExecutorTest is Test {
         assertEq(usdc.allowance(address(ex), address(router)), 0, "no standing allowance");
     }
 
+    function test_duplicateOrderIdRejected() public {
+        bytes32 id = keccak256("sma-cross:WETH/USDC:1700000000000:buy");
+        vm.prank(bot);
+        ex.swap(id, address(usdc), address(weth), 500, 100e6, 1, block.timestamp);
+        assertTrue(ex.executed(id));
+        vm.prank(bot);
+        vm.expectRevert(abi.encodeWithSelector(SwapExecutor.DuplicateOrder.selector, id));
+        ex.swap(id, address(usdc), address(weth), 500, 100e6, 1, block.timestamp);
+        assertEq(usdc.balanceOf(address(ex)), 4_900e6, "second attempt moved nothing");
+    }
+
+    function test_failedSwapDoesNotBurnOrderId() public {
+        bytes32 id = keccak256("retry-me");
+        router.setRate(1e18);
+        vm.prank(bot);
+        vm.expectRevert(bytes("Too little received"));
+        ex.swap(id, address(usdc), address(weth), 500, 100e6, 150e6, block.timestamp);
+        assertFalse(ex.executed(id), "revert rolls back the mark");
+    }
+
     function test_onlyOperatorCanSwap() public {
         vm.prank(thief);
         vm.expectRevert(SwapExecutor.NotOperator.selector);
-        ex.swap(address(usdc), address(weth), 500, 1e6, 1, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 1e6, 1, block.timestamp);
     }
 
     function test_operatorCannotWithdraw() public {
@@ -60,47 +85,48 @@ contract SwapExecutorTest is Test {
     function test_capPerTrade() public {
         vm.prank(bot);
         vm.expectRevert(abi.encodeWithSelector(SwapExecutor.AmountTooLarge.selector, 1_001e6, 1_000e6));
-        ex.swap(address(usdc), address(weth), 500, 1_001e6, 1, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 1_001e6, 1, block.timestamp);
     }
 
     function test_tokenNotAllowed() public {
         MockToken evil = new MockToken();
         vm.prank(bot);
         vm.expectRevert(abi.encodeWithSelector(SwapExecutor.TokenNotAllowed.selector, address(evil)));
-        ex.swap(address(usdc), address(evil), 500, 1e6, 1, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(evil), 500, 1e6, 1, block.timestamp);
     }
 
     function test_deadline() public {
-        uint256 deadline = block.timestamp;
-        vm.warp(block.timestamp + 1);
+        uint256 deadline = vm.getBlockTimestamp();
+        vm.warp(deadline + 1);
         vm.prank(bot);
         vm.expectRevert(SwapExecutor.Expired.selector);
-        ex.swap(address(usdc), address(weth), 500, 1e6, 1, deadline);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 1e6, 1, deadline);
     }
 
     function test_zeroMinOutRejected() public {
         vm.prank(bot);
         vm.expectRevert(SwapExecutor.ZeroMinOut.selector);
-        ex.swap(address(usdc), address(weth), 500, 1e6, 0, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 1e6, 0, block.timestamp);
     }
 
     function test_slippageProtection() public {
         router.setRate(1e18); // price moved: 100 in -> 100 out, but we demand 150
         vm.prank(bot);
         vm.expectRevert(bytes("Too little received"));
-        ex.swap(address(usdc), address(weth), 500, 100e6, 150e6, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 100e6, 150e6, block.timestamp);
     }
 
     function test_doesNotTrustRouterReturnValue() public {
         router.setLie(true); // router says 200 but pays 100
         vm.prank(bot);
         vm.expectRevert(abi.encodeWithSelector(SwapExecutor.InsufficientOutput.selector, 100e6, 200e6));
-        ex.swap(address(usdc), address(weth), 500, 100e6, 200e6, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 100e6, 200e6, block.timestamp);
     }
 
     function test_reentrancyBlocked() public {
         router.setReenter(true);
-        _swap(100e6, 200e6); // the mock asserts the nested call failed
+        _swap(100e6, 200e6);
+        assertEq(router.reentryError(), SwapExecutor.Reentrancy.selector, "blocked by the lock, not by anything else");
     }
 
     function test_killSwitch_operatorPauses_onlyOwnerResumes() public {
@@ -108,7 +134,7 @@ contract SwapExecutorTest is Test {
         ex.pause();
         vm.prank(bot);
         vm.expectRevert(SwapExecutor.IsPaused.selector);
-        ex.swap(address(usdc), address(weth), 500, 1e6, 1, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 1e6, 1, block.timestamp);
         vm.prank(bot);
         vm.expectRevert(SwapExecutor.NotOwner.selector);
         ex.unpause();
@@ -128,7 +154,7 @@ contract SwapExecutorTest is Test {
         ex.setOperator(makeAddr("newBot"));
         vm.prank(bot);
         vm.expectRevert(SwapExecutor.NotOperator.selector);
-        ex.swap(address(usdc), address(weth), 500, 1e6, 1, block.timestamp);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 1e6, 1, block.timestamp);
     }
 
     /// Fuzz: whatever the operator asks, it can never move more than the cap
@@ -139,7 +165,9 @@ contract SwapExecutorTest is Test {
         router.setRate(rate);
         uint256 before = usdc.balanceOf(address(ex));
         vm.prank(bot);
-        try ex.swap(address(usdc), address(weth), 500, amountIn, minOut, block.timestamp) returns (uint256 got) {
+        try ex.swap(nextId(), address(usdc), address(weth), 500, amountIn, minOut, block.timestamp) returns (
+            uint256 got
+        ) {
             assertLe(amountIn, 1_000e6);
             assertGe(got, minOut);
             assertGt(minOut, 0);

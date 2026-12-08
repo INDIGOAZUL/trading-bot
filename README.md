@@ -18,6 +18,7 @@ order reconciliation and on-chain execution on EVM.
 | 2b-1 | Live paper trading on a local simulated broker: event-sourced ledger, idempotent orders, crash recovery, reconciliation, daily order cap, Telegram alerts | ✅ done |
 | 2b-2 | Alpaca adapter (paper only, enforced), pending/partial fills, stock data from Alpaca, symbol normalization | ✅ done |
 | 3a | Solidity `SwapExecutor` (Foundry): bounded on-chain execution on Uniswap V3; unit, fuzz and mainnet-fork tests | ✅ done |
+| 3b | TypeScript bot trades through the contract with viem (`OnchainBroker`): on-chain idempotency, simulate-before-send, Anvil-fork demo on real Uniswap | ✅ done |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -272,3 +273,61 @@ ETH_RPC_URL=https://ethereum-rpc.publicnode.com forge test --match-contract Fork
 
 Example run: quoted 1,438.09 USDC for 1 WETH, received 1,438.09 USDC with a 0.5%
 slippage bound; a minimum 10% above the quote reverted and moved nothing.
+
+## The bot on-chain (Phase 3b)
+
+`src/broker/onchain.ts` implements the same `Broker` interface as the local and
+Alpaca brokers, so the Trader (ledger, crash recovery, reconciliation, halts)
+runs unchanged against the contract:
+
+- **On-chain idempotency.** `orderId = keccak256(clientOrderId)` is passed to
+  `swap()`, and the contract refuses an id it has already executed. A retry after
+  a lost reply, or a restart, can never trade twice, even if our own code is wrong.
+- **The chain is the source of truth after a crash.** `getOrder` looks up the
+  `Swapped` event for that order id.
+- **Simulate before send.** Every swap is simulated first; a revert (paused, cap,
+  slippage, expired) becomes a `rejected` order without spending gas or burning
+  the id. Errors are decoded to the contract's custom error names.
+- **Slippage from a live quote.** `minAmountOut` = Uniswap QuoterV2 quote minus
+  `--max-slippage-bps` (default 50 = 0.5%).
+- **Chain allowlist.** The broker refuses any chain other than Anvil (31337) and
+  Sepolia (11155111). The setup script refuses anything but 31337: a mainnet fork
+  started without `--chain-id 31337` reports chain id 1 and is rejected.
+
+```bash
+# terminal 1: local copy of Ethereum mainnet (nothing is ever broadcast)
+anvil --fork-url https://ethereum-rpc.publicnode.com --chain-id 31337
+# terminal 2
+(cd contracts && forge build)
+npm run onchain:setup        # deploy SwapExecutor, fund it with USDC bought on the real pool in the fork
+npm run paper -- --broker=onchain --symbol=ETHUSDT --trade-symbol=WETH/USDC --interval=1m --strategy=buy-and-hold --fraction=0.1
+```
+
+Example run: the bot bought 0.6965 WETH at 1,435.66 USDC through the contract;
+restarting it recovered the position from the ledger, found the order on-chain,
+sent nothing new, and reconciled the ledger with the contract's balances.
+
+`test/onchain.test.ts` runs the whole stack against a throwaway Anvil chain with
+mock tokens and router (offline, in CI): Trader buys and sells through the
+contract, a restart does not duplicate, a replayed order id is rejected by the
+contract itself, and pause/cap become rejected orders with no transaction sent.
+Note: Anvil's default accounts are public test keys and only used locally.
+
+**Two bugs found by running it live, both fixed with a test first:**
+
+1. *Concurrent candles could double-buy.* The live feed called `onCandle`
+   without waiting for the previous call. After a reconnect the stream
+   back-filled 38 candles at once, and with a slow broker (a blockchain) two
+   calls could both see "no position" and both buy. `Trader.onCandle` now runs
+   calls one at a time on a promise queue and snapshots the history at call
+   time. Test: `two candles delivered back-to-back never place two buys`
+   (failed before the fix).
+2. *An old ledger matched against a new contract.* A fresh fork redeploys the
+   contract to the same address (same deployer, same nonce), so a leftover
+   ledger said "0.69 WETH" while the new contract held 0. Reconciliation halted
+   the bot, which is the correct behaviour. The fix: every `onchain:setup` gets a
+   deployment id, and the bot keeps one ledger per deployment.
+
+The contract also passes `forge lint` with zero warnings. Each finding was fixed
+(lock first in `withdraw`, event before the transfer, `vm.getBlockTimestamp()` in
+tests) or suppressed inline with the reason written next to it.

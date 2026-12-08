@@ -92,7 +92,25 @@ export class Trader {
   }
 
   /** Call once per CLOSED candle with the history up to and including it. */
-  async onCandle(history: readonly Candle[]): Promise<void> {
+  /** Tail of the queue that runs candle decisions one at a time. */
+  private turn: Promise<void> = Promise.resolve();
+
+  /**
+   * Decide on the newest candle. Calls are SERIALIZED: a live feed may deliver
+   * the next candle (or a burst of back-filled ones) while a slow broker is still
+   * executing the previous order. Running them in parallel would let two calls
+   * both see "no position" and buy twice. The history is copied at call time so a
+   * caller that keeps appending to its array cannot change what this call sees.
+   */
+  onCandle(history: readonly Candle[]): Promise<void> {
+    const keep = Math.max(this.o.strategy.lookback ?? history.length, this.o.strategy.warmup, 1);
+    const snapshot = history.slice(-keep); // enough for the strategy AND its warmup check
+    const run = this.turn.then(() => this.decide(snapshot));
+    this.turn = run.catch(() => {}); // one failed candle must not block the next
+    return run;
+  }
+
+  private async decide(history: readonly Candle[]): Promise<void> {
     const last = history[history.length - 1];
     if (!last || this.state.halted) return;
     if ((await this.settle()) > 0) await this.reconcile(); // a late fill must be checked too
