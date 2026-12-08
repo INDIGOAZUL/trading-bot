@@ -20,5 +20,11 @@ export interface Strategy {
   readonly name: string;
   /** Number of candles needed before the strategy can produce a real signal. */
   readonly warmup: number;
+  /**
+   * Optional: the most candles the strategy ever looks at. When set, the engine
+   * passes only that many trailing candles instead of the whole history, which
+   * keeps long backtests O(n) instead of O(n²).
+   */
+  readonly lookback?: number;
   onCandle(history: readonly Candle[]): Signal;
 }

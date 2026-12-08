@@ -8,6 +8,7 @@
     "fetch": "tsx scripts/fetch.ts",
     "backtest": "tsx scripts/backtest.ts",
     "live": "tsx scripts/live.ts",
+    "walkforward": "tsx scripts/walkforward.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:tarea": "TAREA=1 vitest run"

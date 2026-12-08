@@ -21,6 +21,7 @@ export function smaCross(fast = 20, slow = 50): Strategy {
   return {
     name: `sma-cross-${fast}-${slow}`,
     warmup: slow + 1,
+    lookback: slow + 1,
     onCandle(history: readonly Candle[]): Signal {
       if (history.length < slow + 1) return 'hold';
 

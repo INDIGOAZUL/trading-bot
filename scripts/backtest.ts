@@ -5,6 +5,7 @@ import { intervalMs } from '../src/data/binance.js';
 import { runBacktest } from '../src/backtest/engine.js';
 import { makeStrategy } from '../src/strategies/index.js';
 import { dataFile, parseArgs } from './args.js';
+import { riskFromArgs } from './riskArgs.js';
 
 const a = parseArgs();
 const symbol = (a['symbol'] ?? 'BTCUSDT').toUpperCase();
@@ -21,6 +22,7 @@ const r = runBacktest(candles, strategy, {
   feeRate: Number(a['fee'] ?? 0.001),
   slippageBps: Number(a['slippage'] ?? 5),
   intervalMs: intervalMs(interval),
+  risk: riskFromArgs(a),
 });
 
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`;
@@ -35,4 +37,6 @@ console.table({
   'Time in market': pct(m.exposure),
   'Sharpe (annual)': Number.isNaN(m.sharpe) ? 'n/a' : m.sharpe.toFixed(2),
   'Fees paid': m.feesPaid.toFixed(2),
+  'Stops hit': m.stopsHit,
+  'Kill switch': m.halted ? 'FIRED' : 'no',
 });

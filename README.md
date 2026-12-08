@@ -11,8 +11,9 @@ order reconciliation and on-chain execution on EVM.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Historical data, backtest engine, first strategy, live price feed | 🚧 in progress |
-| 2 | Paper trading (Alpaca: stocks + crypto), risk manager, trade ledger, reconciliation, Telegram alerts | planned |
+| 1 | Historical data, backtest engine, first strategy, live price feed | ✅ done |
+| 2a | Risk controls (position sizing, stop-loss, drawdown kill switch) and walk-forward validation | ✅ done |
+| 2b | Paper trading (Alpaca: stocks + crypto), risk manager, trade ledger, reconciliation, Telegram alerts | planned |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -39,6 +40,12 @@ Key decisions:
 - **Idempotent live feed.** Candles are keyed by `openTime`; duplicates are dropped,
   deliveries are serialized, and after a reconnect the gap is back-filled over REST
   before new live candles are processed. A stale-connection watchdog forces reconnects.
+- **Walk-forward validation.** Parameters are chosen on a training window and
+  scored on the next, unseen window, rolling forward. Only the stitched
+  out-of-sample result counts; in-sample numbers are treated as marketing.
+- **Risk is part of the engine**, not the strategy: position sizing, intrabar
+  stop-loss (gaps fill at the open, not at the stop), and a drawdown kill switch
+  that flattens and stops trading.
 - **Public market data only** (`data-api.binance.vision`): no API keys in phase 1.
 
 ## Usage
@@ -55,6 +62,26 @@ npm test
 ```
 
 Backtest options: `--cash=10000 --fee=0.001 --slippage=5` (bps).
+Risk options (backtest and walk-forward): `--fraction=0.5 --stop=0.05 --halt=0.25`.
+
+```bash
+npm run fetch -- --symbol=BTCUSDT --interval=1h --days=1095
+npm run walkforward -- --symbol=BTCUSDT --interval=1h --train-days=180 --test-days=30 --objective=sharpe
+```
+
+## Findings so far (BTC/USDT, 1h, Dec 2023 – Dec 2026, 0.1% fee + 5 bps slippage)
+
+| Test | Result | Buy & hold |
+|---|---|---|
+| SMA 50/200 + 5% stop, **in-sample** (params picked on the same data) | **+32.0%** | +5.4% |
+| SMA cross, **walk-forward** (16 param sets, re-tuned monthly on 180 days) | −11.3% | −12.3% |
+| Same + 5% stop | −8.2% | −12.3% |
+| Same + 5% stop + 50% position size | −1.5% (max DD 21% vs 40%) | −12.3% |
+
+Takeaways: the attractive in-sample number does not survive out-of-sample;
+moving-average crossovers show no real edge here. What the risk layer does
+change is the *shape* of the losses: smaller size and stops cut the drawdown
+roughly in half. Next steps are better hypotheses, not more parameter tuning.
 
 Metrics: total return vs. buy & hold, max drawdown, trades, win rate,
 time in market, annualized Sharpe, fees paid.
@@ -67,6 +94,7 @@ src/data/binance.ts         REST client: paging, retries/backoff, parsing, dedup
 src/live/klineStream.ts     WebSocket feed with reconnect, back-fill, watchdog
 src/backtest/engine.ts      Simulation + metrics
 src/strategies/             buy-and-hold (baseline), sma-cross, indicators
+src/research/               walk-forward analysis, parameter grids
 scripts/                    fetch / backtest / live CLIs
 test/                       unit tests (vitest)
 ```
