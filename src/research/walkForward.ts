@@ -51,8 +51,40 @@ export interface WalkForwardResult {
   oosBuyAndHold: number;
   /** Max drawdown of the stitched out-of-sample equity curve. */
   oosMaxDrawdown: number;
+  /** Max drawdown of buy & hold over the same windows. */
+  oosBuyAndHoldMaxDrawdown: number;
+  /** Annualized Sharpe of the stitched curves (risk-free 0). */
+  oosSharpe: number;
+  oosBuyAndHoldSharpe: number;
   /** How often each parameter set was chosen: a stable winner is a good sign. */
   picks: Record<string, number>;
+}
+
+/** Tracks a stitched equity curve: drawdown and per-candle returns. */
+class Curve {
+  private value = 1;
+  private peak = 1;
+  maxDrawdown = 0;
+  private readonly rets: number[] = [];
+
+  push(next: number): void {
+    this.rets.push(next / this.value - 1);
+    this.value = next;
+    this.peak = Math.max(this.peak, next);
+    this.maxDrawdown = Math.max(this.maxDrawdown, (this.peak - next) / this.peak);
+  }
+
+  get last(): number {
+    return this.value;
+  }
+
+  sharpe(intervalMs: number): number {
+    const n = this.rets.length;
+    if (n < 2) return Number.NaN;
+    const mean = this.rets.reduce((a, b) => a + b, 0) / n;
+    const sd = Math.sqrt(this.rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1));
+    return sd > 0 ? (mean / sd) * Math.sqrt((365 * 86_400_000) / intervalMs) : Number.NaN;
+  }
 }
 
 export function score(m: BacktestMetrics, objective: Objective): number {
@@ -74,10 +106,8 @@ export function walkForward(candles: readonly Candle[], params: readonly ParamSe
   if (params.length === 0) throw new Error('Need at least one parameter set');
   const folds: Fold[] = [];
   const picks: Record<string, number> = {};
-  let equity = 1;
-  let peak = 1;
-  let maxDd = 0;
-  let bh = 1;
+  const strat = new Curve();
+  const hold = new Curve();
 
   for (const f of makeFolds(candles.length, cfg.trainCandles, cfg.testCandles)) {
     // 1) Choose on the training window only.
@@ -99,19 +129,26 @@ export function walkForward(candles: readonly Candle[], params: readonly ParamSe
     const window = candles.slice(historyFrom, f.testTo);
     const r = runBacktest(window, chosen, { ...cfg.backtest, startIndex: f.testFrom - historyFrom });
 
-    // 3) Stitch: scale this window's equity curve onto the running total.
-    const startEq = cfg.backtest.initialCash;
-    for (const p of r.equity) {
-      const e = (equity * p.equity) / startEq;
-      peak = Math.max(peak, e);
-      maxDd = Math.max(maxDd, (peak - e) / peak);
-    }
-    equity *= 1 + r.metrics.totalReturn;
-    bh *= 1 + r.metrics.buyAndHoldReturn;
+    // 3) Stitch: scale this window's curves onto the running totals.
+    const base = strat.last;
+    for (const p of r.equity) strat.push((base * p.equity) / cfg.backtest.initialCash);
+    const bhBase = hold.last;
+    const firstOpen = candles[f.testFrom]!.open;
+    for (let i = f.testFrom; i < f.testTo; i++) hold.push((bhBase * candles[i]!.close) / firstOpen);
     picks[best.p.label] = (picks[best.p.label] ?? 0) + 1;
     folds.push({ ...f, chosen: best.p.label, trainScore: best.s, test: r.metrics });
   }
   if (folds.length === 0) throw new Error(`Not enough candles: need train + test = ${cfg.trainCandles + cfg.testCandles}, have ${candles.length}`);
 
-  return { folds, oosReturn: equity - 1, oosBuyAndHold: bh - 1, oosMaxDrawdown: maxDd, picks };
+  const ms = cfg.backtest.intervalMs;
+  return {
+    folds,
+    oosReturn: strat.last - 1,
+    oosBuyAndHold: hold.last - 1,
+    oosMaxDrawdown: strat.maxDrawdown,
+    oosBuyAndHoldMaxDrawdown: hold.maxDrawdown,
+    oosSharpe: strat.sharpe(ms),
+    oosBuyAndHoldSharpe: hold.sharpe(ms),
+    picks,
+  };
 }

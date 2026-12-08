@@ -14,6 +14,7 @@ order reconciliation and on-chain execution on EVM.
 | 1 | Historical data, backtest engine, first strategy, live price feed | ✅ done |
 | 2a | Risk controls (position sizing, stop-loss, drawdown kill switch) and walk-forward validation | ✅ done |
 | 2a+ | Alternative data (Fear & Greed index, futures funding rates) joined without look-ahead; 9 years of history; results by year | ✅ done |
+| 2a++ | "Risk-off" strategy: invested by default, out only on danger (trend break with hysteresis band, overheated sentiment) | ✅ done |
 | 2b | Paper trading (Alpaca: stocks + crypto), risk manager, trade ledger, reconciliation, Telegram alerts | planned |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
@@ -62,7 +63,7 @@ npm run live -- --symbol=BTCUSDT --interval=1m --strategy=sma-cross:5:20   # pri
 npm test
 ```
 
-Backtest options: `--cash=10000 --fee=0.001 --slippage=5` (bps).
+Backtest options: `--cash=10000 --fee=0.001 --slippage=5` (bps), `--start=YYYY-MM-DD` (measure from a date, earlier candles used only as warmup).
 Risk options (backtest and walk-forward): `--fraction=0.5 --stop=0.05 --halt=0.25`.
 
 ```bash
@@ -103,6 +104,35 @@ out large parts of the bull runs. Their value shows up only in crashes
 (2018, 2022), where they lose much less. That points to the next hypothesis:
 invert the logic, stay invested by default and step aside only on danger
 signals, instead of waiting for a perfect entry.
+
+### Inverting the logic: invested by default, out only on danger
+
+Same period for everyone (Mar 2018 – Dec 2026, daily candles; earlier data used
+only as warmup), fees and slippage included:
+
+| Rule | Return | Max drawdown | Sharpe | Trades |
+|---|---|---|---|---|
+| Buy & hold | +311% | 76.6% | 0.57 | 0 |
+| **200-day average, textbook rule (not tuned on this data)** | **+546%** | **64.4%** | **0.71** | 33 |
+| 200-day average + 2% band | +859% | 53.8% | 0.82 | 17 |
+| 200-day average + 5% band | +743% | 55.4% | 0.78 | 12 |
+| Same rules re-tuned every quarter (walk-forward, 31 sets) | +251% / +473%* | ~70% | 0.62 / 0.74* | |
+
+\* by objective: Sharpe / total return.
+
+What this says, and what it does not:
+
+- The first result in this repo that beats holding on **both** return and risk is
+  the simplest one: a fixed, widely published rule (stay in BTC while it is above
+  its 200-day average). The band variants are better still, but the band was
+  picked from three tries, so treat them as "robust to the band", not as the answer.
+- **Re-optimizing every quarter made it worse.** Constantly re-picking parameters
+  chased noise and switched rules at bad moments. A simple rule held steady beat
+  a "smarter" adaptive one.
+- Caveats: one asset, ~3 market cycles, only 12–33 trades, so the sample is small.
+  And the 200-day rule is famous partly *because* it worked before, which is a
+  quieter form of hindsight. Next step: test the same fixed rule, unchanged, on
+  other assets (ETH, stocks via Alpaca) before trusting it.
 
 Takeaways (3-year test): the attractive in-sample number does not survive out-of-sample;
 moving-average crossovers show no real edge here. What the risk layer does

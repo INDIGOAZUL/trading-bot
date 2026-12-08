@@ -2,7 +2,7 @@
 // npm run walkforward -- --symbol=BTCUSDT --interval=1d --family=fear-greed --from=2018-02-01 --train-days=730 --test-days=90
 import { intervalMs } from '../src/data/binance.js';
 import { walkForward, type Objective, type ParamSet } from '../src/research/walkForward.js';
-import { fearGreedGrid, smaCrossGrid } from '../src/research/grids.js';
+import { fearGreedGrid, riskOffGrid, smaCrossGrid } from '../src/research/grids.js';
 import { parseArgs } from './args.js';
 import { riskFromArgs } from './riskArgs.js';
 import { loadCandles } from './load.js';
@@ -19,6 +19,8 @@ const FAMILIES: Record<string, () => ParamSet[]> = {
   'sma-cross': () => smaCrossGrid([5, 10, 20, 50], [20, 30, 50, 100, 200]),
   // trend lengths are in DAYS, so this family is meant for --interval=1d
   'fear-greed': () => fearGreedGrid([10, 20, 30], [60, 75, 90], [0, 50, 200], [Infinity, 0]),
+  // trend lengths in DAYS (use --interval=1d); greed pairs are [greedAbove, fundingMin]
+  'risk-off': () => riskOffGrid([0, 50, 100, 150, 200], [0, 0.02, 0.05], [[Infinity, -Infinity], [80, -Infinity], [90, -Infinity], [80, 0.0003]]),
 };
 const makeGrid = FAMILIES[family];
 if (!makeGrid) throw new Error(`Unknown --family "${family}". Use: ${Object.keys(FAMILIES).join(', ')}`);
@@ -62,6 +64,10 @@ for (const f of r.folds) {
   byYear.set(y, cur);
 }
 console.table(Object.fromEntries([...byYear].map(([y, v]) => [y, { strategy: pct(v.s - 1), 'buy&hold': pct(v.bh - 1), windows: v.n }])));
-console.log(`Out-of-sample: ${pct(r.oosReturn)}   vs buy & hold: ${pct(r.oosBuyAndHold)}   max drawdown: ${pct(r.oosMaxDrawdown)}`);
+const f2 = (x: number) => (Number.isNaN(x) ? 'n/a' : x.toFixed(2));
+console.table({
+  strategy: { return: pct(r.oosReturn), 'max drawdown': pct(r.oosMaxDrawdown), sharpe: f2(r.oosSharpe) },
+  'buy & hold': { return: pct(r.oosBuyAndHold), 'max drawdown': pct(r.oosBuyAndHoldMaxDrawdown), sharpe: f2(r.oosBuyAndHoldSharpe) },
+});
 const top = Object.entries(r.picks).sort((x, y) => y[1] - x[1]).slice(0, 5);
 console.log('Most chosen:', Object.fromEntries(top));
