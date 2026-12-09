@@ -62,8 +62,9 @@ contract MockRouter {
         MockToken(p.tokenIn).transferFrom(msg.sender, address(this), p.amountIn);
         out = (p.amountIn * rate) / 1e18;
         if (reenter) {
-            // Use the executor's REAL swap signature, so the only thing that can stop
-            // this nested call is the reentrancy lock. Record exactly why it failed.
+            // Use the executor's REAL swap signature and record exactly why it failed.
+            // "It failed" proves nothing: without the lock, this call would still be
+            // rejected with NotOperator, because the router is not the operator.
             (bool ok, bytes memory err) = msg.sender
                 .call(
                     abi.encodeWithSignature(
