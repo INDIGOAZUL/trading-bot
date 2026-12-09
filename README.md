@@ -20,6 +20,7 @@ order reconciliation and on-chain execution on EVM.
 | 3a | Solidity `SwapExecutor` (Foundry): bounded on-chain execution on Uniswap V3; unit, fuzz and mainnet-fork tests | ✅ done |
 | 3b | TypeScript bot trades through the contract with viem (`OnchainBroker`): on-chain idempotency, simulate-before-send, Anvil-fork demo on real Uniswap | ✅ done |
 | 3c | Sepolia testnet: Foundry deploy script (owner in an encrypted keystore, bot key only in `.env`), bot in `--network=sepolia` mode, read-only status script | ✅ live on Sepolia |
+| 4 | Read-only web dashboard rebuilt from the ledgers (no framework, no keys) | ✅ done |
 | 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
@@ -378,3 +379,26 @@ Sepolia with Anvil's public test keys: deploy, fund, buy through the contract,
 restart without a duplicate order. It found one more bug, fixed test-first: with
 no cash the bot sent a zero-sized order every candle, which would have used up
 the daily order limit and halted it. Buys below `minNotional` are now skipped.
+
+## Dashboard (Phase 4)
+
+![Dashboard showing the Alpaca paper run](docs/dashboard.png)
+
+```bash
+npm run dashboard    # http://localhost:4173, updates every 5 seconds
+```
+
+Shows every bot that has a ledger in `data/`: status, position, average cost,
+profit and loss, the prices the bot saw with its fills, orders (Sepolia ones link
+to Etherscan) and the safety log (reconciliations, halts, fee adjustments, resumes).
+
+- **One source of truth.** The page is computed from the same append-only ledger
+  the trader recovers from, so it needs no database and no broker connection.
+- **Cannot trade or leak a key.** The server never loads `.env`, answers only GET
+  from a fixed list of routes, listens on 127.0.0.1 and rejects any other `Host`
+  (DNS rebinding). Ledger text is inserted as text, never as HTML, under a strict CSP.
+- **Does not invent data.** The price line breaks where the bot was off, and profit
+  and loss is hidden when fills come from a market unrelated to the signal feed
+  (Sepolia pools).
+- "Stopped" means no ledger event for 2.5 candles. Prices are the last the bot saw,
+  not a separate live quote.

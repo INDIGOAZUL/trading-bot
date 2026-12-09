@@ -16,6 +16,7 @@
     "backtest": "tsx scripts/backtest.ts",
     "live": "tsx scripts/live.ts",
     "paper": "tsx scripts/paper.ts",
+    "dashboard": "tsx scripts/dashboard.ts",
     "walkforward": "tsx scripts/walkforward.ts",
     "compare": "tsx scripts/compare.ts",
     "typecheck": "tsc --noEmit",

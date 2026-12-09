@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading bot dashboard</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Trading bot</h1>
+  <p id="feed" role="status">Loading ledgers…</p>
+</header>
+<main>
+  <nav id="bots" aria-label="Bots"></nav>
+  <div id="detail"></div>
+</main>
+<footer>Read-only. Everything here is rebuilt from the bot's append-only ledger; this page has no keys and cannot trade.</footer>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
