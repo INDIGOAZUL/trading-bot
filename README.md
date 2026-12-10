@@ -202,10 +202,32 @@ closed candle ─► Strategy ─► Trader ─► Broker (PaperBroker today, Al
 | Process crashes mid-order | `order_submitted` is written before the call; on restart, in-flight orders are settled from the broker | `settles an order left in flight by a crash` |
 | Restart | State is rebuilt by replaying the ledger; old candles are ignored | `after a restart, state comes back from the ledger` |
 | Account changed behind the bot's back | Ledger and broker disagree → halt + alert, no more trading | `halts and alerts when the broker disagrees` |
-| Runaway loop | Hard cap on orders per day → halt | `enforces the daily order limit` |
+| Runaway loop | Hard cap on strategy orders per day → halt (the brakes below still work) | `enforces the daily order limit` |
 | Order accepted but not filled yet (market closed) | No new decisions and no reconciliation until it is final; partial fills counted from filled quantity | `waits for an accepted order…`, `a partial fill…` |
 | Broker takes the fee out of the asset | A shortfall within `feeTolerance` is booked as an explicit `adjust` event and alerted; anything else halts | `a small shortfall is adjusted as a fee…` |
 | Any halt | Survives restarts; trading resumes only with an explicit, logged human `--resume=yes` | `a halt survives restarts until a human resumes it` |
+
+**Live brakes.** `--stop=0.2` sells the position 20% below its entry;
+`--halt=0.3` sells and stops trading when the bot's equity is 30% below its peak.
+Both are off by default and are checked on every price update (about every 2
+seconds), not once per candle.
+
+| Failure | What the brakes do | Test |
+|---|---|---|
+| Many prices arrive while the broker is slow | Brakes and strategy share one queue: one sale | `a burst of prices…`, `never talk to the broker at the same time` |
+| Connection lost during the sale | Keep trying with the same order id, so it can only sell once | `keeps trying through an outage…` |
+| Crash after deciding to sell | The decision is in the ledger and continues on restart | `an exit interrupted by a crash…` |
+| Broker rejects the sale | 5 attempts, 30 s apart, then halt and ask for a human | `a rejected sale is retried…` |
+| Ledger and broker disagree | Do not sell on doubtful numbers; alert | `does not sell when the books do not match` |
+| Money is withdrawn from the account | Equity comes from the bot's own fills, so it is not a loss | `a withdrawal… is not mistaken for a loss` |
+| Prices stop arriving while holding | Alert after 5 minutes | `alerts once when prices stop` |
+
+Limits: the brakes run inside the bot, so **they do nothing while it is off**; a
+fast crash can fill well below the stop; and they are not available on-chain,
+where the test pools do not follow the live price. A kill switch is not free
+either: with the 200-day rule (3% band) and all the money in each trade,
+`--halt=0.25` fired on the first BTC trade in 2018 and ended at −29%, while the
+same rule without it finished at +714%. Position size has to be chosen first.
 
 **A real incident, caught by design.** The first live run on Alpaca's paper
 account bought 0.103098 BTC. On restart, reconciliation found 0.102840 at the

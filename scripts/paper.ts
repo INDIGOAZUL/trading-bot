@@ -7,6 +7,7 @@
 // Sepolia testnet through the contract you deployed with contracts/script/Deploy.s.sol
 // (bot key in .env as SEPOLIA_BOT_KEY, never committed):
 //   npm run paper -- --broker=onchain --network=sepolia --symbol=ETHUSDT --trade-symbol=WETH/USDC --interval=1m --strategy=buy-and-hold --fraction=0.5
+// Brakes, checked on every price: --stop=0.1 (sell 10% below entry) --halt=0.25 (sell and stop 25% below the peak)
 // Live paper trading: real prices, real ledger.
 // Optional alerts: put TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env (never committed).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,7 @@ import { FileLedger } from '../src/trader/ledger.js';
 import { Trader } from '../src/trader/trader.js';
 import { notifierFromEnv } from '../src/notify/notifier.js';
 import { parseArgs } from './args.js';
+import { riskFromArgs } from './riskArgs.js';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 const a = parseArgs();
@@ -110,11 +112,18 @@ const saveBroker = () => {
 };
 
 const notifier = notifierFromEnv();
+const { stopLossPct, maxDrawdownHalt } = riskFromArgs(a);
+const brakes = { ...(stopLossPct !== undefined && { stopLossPct }), ...(maxDrawdownHalt !== undefined && { maxDrawdownHalt }) };
+if (brokerName === 'onchain' && Object.keys(brakes).length) {
+  throw new Error('--stop and --halt compare fills with live prices; a testnet or frozen fork pool has its own price, so they would fire at random');
+}
+const ledger = new FileLedger(ledgerFile);
 const trader = new Trader({
   symbol: tradeSymbol,
   strategy,
   broker,
-  ledger: new FileLedger(ledgerFile),
+  ledger,
+  ...brakes,
   notifier,
   positionFraction: Number(a['fraction'] ?? 1),
   maxOrdersPerDay: Number(a['max-orders'] ?? 20),
@@ -128,6 +137,7 @@ if (a['resume'] === 'yes' && trader.halted) {
 }
 const acct = await broker.getAccount();
 console.log(`${strategy.name} on ${tradeSymbol} via ${broker.name} (signals: ${symbol} ${interval}) · cash ${acct.cash.toFixed(2)} · position ${trader.position} · ledger ${ledgerFile}`);
+console.log(`brakes: stop-loss ${stopLossPct ?? 'OFF'} · drawdown kill switch ${maxDrawdownHalt ?? 'OFF'}`);
 if (trader.halted) console.log(`HALTED: ${trader.halted}\nInspect the ledger; if it is safe, restart with --resume=yes.`);
 await notifier.send(`▶️ paper bot started: ${strategy.name} on ${tradeSymbol} via ${broker.name}`);
 
@@ -135,6 +145,16 @@ const stream = new KlineStream({
   symbol,
   interval,
   onStatus: (s) => console.log(s),
+  onPrice: (p) => {
+    lastPrice = p;
+    const before = ledger.events().length;
+    trader
+      .onPrice(p)
+      .catch((err: unknown) => console.error('brake error:', err))
+      .finally(() => {
+        if (ledger.events().length !== before) saveBroker();
+      });
+  },
   onClosedCandle: (c) => {
     history.push(c);
     if (history.length > 5_000) history.shift();
@@ -152,6 +172,7 @@ const stream = new KlineStream({
 });
 stream.seed(history[history.length - 1]);
 stream.start();
+setInterval(() => void trader.checkFeed(), 60_000);
 process.on('SIGINT', () => {
   stream.stop();
   saveBroker();

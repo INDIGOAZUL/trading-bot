@@ -136,6 +136,12 @@ export function summarize(file: string, events: readonly LedgerEvent[], now: num
       case 'halt':
         log.push({ t: e.t, kind: 'halted', text: e.reason });
         break;
+      case 'capital':
+        log.push({ t: e.t, kind: 'kill switch on', text: `drawdown measured from ${e.capital.toFixed(2)}` });
+        break;
+      case 'exit':
+        log.push({ t: e.t, kind: 'stop-loss', text: e.reason });
+        break;
       case 'adjust':
         qty = e.to; // the fee came out of the asset: same cost, fewer units
         log.push({ t: e.t, kind: 'adjusted', text: `${e.from} → ${e.to}: ${e.reason}` });

@@ -7,6 +7,8 @@ export interface StreamOptions {
   interval: string;
   /** Called once per CLOSED candle, in order, never twice for the same openTime. */
   onClosedCandle: (candle: Candle) => void;
+  /** Latest trade price, every time Binance updates the open candle (about every 2 s). */
+  onPrice?: (price: number) => void;
   onStatus?: (msg: string) => void;
   /** Reconnect if no message arrives for this long (ms). */
   staleAfterMs?: number;
@@ -69,7 +71,10 @@ export class KlineStream {
     });
     ws.on('message', (raw) => {
       this.touch();
-      const candle = parseKlineMessage(raw.toString());
+      const text = raw.toString();
+      const price = this.opts.onPrice && parseKlinePrice(text);
+      if (price) this.opts.onPrice!(price);
+      const candle = parseKlineMessage(text);
       if (candle) this.enqueue(async () => this.deliver(candle));
     });
     ws.on('ping', () => this.touch());
@@ -114,6 +119,17 @@ export class KlineStream {
   private clearStale(): void {
     if (this.staleTimer) clearTimeout(this.staleTimer);
     this.staleTimer = null;
+  }
+}
+
+/** Current price from any kline update, closed or not. */
+export function parseKlinePrice(text: string): number | null {
+  try {
+    const msg = JSON.parse(text) as { e?: unknown; k?: { c?: unknown } } | null;
+    const price = msg?.e === 'kline' ? Number(msg.k?.c) : NaN;
+    return Number.isFinite(price) && price > 0 ? price : null;
+  } catch {
+    return null;
   }
 }
 
