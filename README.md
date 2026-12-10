@@ -21,7 +21,6 @@ order reconciliation and on-chain execution on EVM.
 | 3b | TypeScript bot trades through the contract with viem (`OnchainBroker`): on-chain idempotency, simulate-before-send, Anvil-fork demo on real Uniswap | ✅ done |
 | 3c | Sepolia testnet: Foundry deploy script (owner in an encrypted keystore, bot key only in `.env`), bot in `--network=sepolia` mode, read-only status script | ✅ live on Sepolia |
 | 4 | Read-only web dashboard rebuilt from the ledgers (no framework, no keys) | ✅ done |
-| 3 | EVM: Uniswap swaps on a local mainnet fork (Anvil + viem), Solidity executor contract with Foundry tests, Sepolia deploy | planned |
 | 4 | Write-up, metrics, demo | planned |
 
 ## Design
@@ -258,11 +257,20 @@ safety model as the off-chain trader, enforced by the contract instead of by tru
 | Price moves / sandwich attack | Every swap needs a non-zero minimum output | `test_slippageProtection`, `test_zeroMinOutRejected` |
 | Malicious or buggy router | Output measured from the contract's own balance change, not the router's return value | `test_doesNotTrustRouterReturnValue` |
 | Transaction stuck in the mempool | Deadline checked on-chain | `test_deadline` |
-| Stolen bot key | Bot can only swap allowlisted tokens up to a per-trade cap, and can never withdraw; owner can rotate it | `test_operatorCannotWithdraw`, `test_capPerTrade`, `test_ownerRotatesCompromisedOperator` |
-| Leftover approvals | Exact approval per swap, reset to zero after | `test_operatorSwapsWithinLimits` |
+| Stolen bot key | Bot can only swap allowlisted tokens up to a per-trade cap, and can never withdraw; owner can rotate it | `test_operatorCannotWithdraw`, `test_operatorCannotConfigureTokens`, `test_strangerCannotSetOperator`, `test_capPerTrade`, `test_ownerRotatesCompromisedOperator` |
+| Leftover approvals | Exact approval per swap, reset to zero after | `test_noAllowanceLeftAfterPartialPull`, `test_usdtStyleTokenWithLeftoverAllowance` |
 | Re-entrancy | Lock on swap and withdraw | `test_reentrancyBlocked` |
 | Emergency | Owner **or** bot can pause; only the owner can resume | `test_killSwitch_operatorPauses_onlyOwnerResumes` |
 | Any input combination | Fuzz (512 runs): never more than the cap, never less than the minimum, a failed swap moves nothing | `testFuzz_boundsHold` |
+
+**Do the tests notice when a protection is missing?** `npm run test:mutation`
+removes each check, modifier and key state change from a temporary copy of the
+contract, one at a time, and requires at least one test to fail. The first
+version of this check found 9 of 22 protections that no test covered (among them
+"only the owner can change the bot"), and a wider one found that the final
+allowance reset was not covered either. The contract was right; the tests were
+not. Now all 37 removals are caught, and CI runs it on every push. This covers
+removed protections only, not every possible bug, and it is not an audit.
 
 Fork tests run the contract against **real mainnet state** (WETH, USDC, the
 0.05% Uniswap V3 pool, QuoterV2) on a local fork; nothing is broadcast:

@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {SwapExecutor, ISwapRouter02} from "../src/SwapExecutor.sol";
-import {MockToken, MockRouter} from "./mocks/Mocks.sol";
+import {MockToken, MockRouter, MockUsdtLike, MockFalseToken} from "./mocks/Mocks.sol";
 
 contract SwapExecutorTest is Test {
     address owner = makeAddr("owner");
@@ -127,6 +127,8 @@ contract SwapExecutorTest is Test {
         router.setReenter(true);
         _swap(100e6, 200e6);
         assertEq(router.reentryError(), SwapExecutor.Reentrancy.selector, "blocked by the lock, not by anything else");
+        assertEq(router.withdrawReentryError(), SwapExecutor.Reentrancy.selector, "withdraw shares the lock");
+        assertEq(_swap(100e6, 200e6), 200e6, "the lock is released afterwards");
     }
 
     function test_killSwitch_operatorPauses_onlyOwnerResumes() public {
@@ -147,6 +149,90 @@ contract SwapExecutorTest is Test {
         vm.prank(thief);
         vm.expectRevert(SwapExecutor.NotAuthorized.selector);
         ex.pause();
+    }
+
+    function test_strangerCannotSetOperator() public {
+        vm.prank(thief);
+        vm.expectRevert(SwapExecutor.NotOwner.selector);
+        ex.setOperator(thief);
+        assertEq(ex.operator(), bot);
+    }
+
+    /// A stolen bot key must not be able to raise its own limits.
+    function test_operatorCannotConfigureTokens() public {
+        vm.prank(bot);
+        vm.expectRevert(SwapExecutor.NotOwner.selector);
+        ex.configureToken(address(usdc), true, type(uint256).max);
+        assertEq(ex.maxAmountIn(address(usdc)), 1_000e6);
+    }
+
+    function test_tokenInNotAllowed() public {
+        MockToken evil = new MockToken();
+        evil.mint(address(ex), 1e18);
+        // The cap stays set on purpose: only the allowlist can reject this one.
+        vm.prank(owner);
+        ex.configureToken(address(evil), false, 1e18);
+        vm.prank(bot);
+        vm.expectRevert(abi.encodeWithSelector(SwapExecutor.TokenNotAllowed.selector, address(evil)));
+        ex.swap(nextId(), address(evil), address(weth), 500, 1e6, 1, block.timestamp);
+    }
+
+    function test_sameTokenRejected() public {
+        vm.prank(bot);
+        vm.expectRevert(SwapExecutor.SameToken.selector);
+        ex.swap(nextId(), address(usdc), address(usdc), 500, 1e6, 1, block.timestamp);
+    }
+
+    function test_zeroAmountRejected() public {
+        vm.prank(bot);
+        vm.expectRevert(SwapExecutor.ZeroAmount.selector);
+        ex.swap(nextId(), address(usdc), address(weth), 500, 0, 1, block.timestamp);
+    }
+
+    function test_zeroAddressesRejected() public {
+        vm.expectRevert(SwapExecutor.ZeroAddress.selector);
+        new SwapExecutor(address(0), bot, ISwapRouter02(address(router)));
+        vm.expectRevert(SwapExecutor.ZeroAddress.selector);
+        new SwapExecutor(owner, bot, ISwapRouter02(address(0)));
+        vm.startPrank(owner);
+        vm.expectRevert(SwapExecutor.ZeroAddress.selector);
+        ex.configureToken(address(0), true, 1);
+        vm.expectRevert(SwapExecutor.ZeroAddress.selector);
+        ex.withdraw(address(usdc), address(0), 1e6);
+        vm.stopPrank();
+    }
+
+    /// USDT returns nothing and rejects approve() over a non-zero allowance.
+    function test_usdtStyleTokenWithLeftoverAllowance() public {
+        MockUsdtLike usdt = new MockUsdtLike();
+        usdt.mint(address(ex), 100e6);
+        usdt.setAllowance(address(ex), address(router), 7);
+        vm.prank(owner);
+        ex.configureToken(address(usdt), true, 100e6);
+        vm.prank(bot);
+        assertEq(ex.swap(nextId(), address(usdt), address(weth), 500, 100e6, 200e6, block.timestamp), 200e6);
+        assertEq(usdt.allowance(address(ex), address(router)), 0);
+    }
+
+    /// If the router pulls less than approved, the rest must not stay spendable.
+    function test_noAllowanceLeftAfterPartialPull() public {
+        router.setTakeHalf(true);
+        _swap(100e6, 200e6);
+        assertEq(usdc.balanceOf(address(ex)), 4_950e6, "router pulled half");
+        assertEq(usdc.allowance(address(ex), address(router)), 0, "the other half is not left approved");
+    }
+
+    function test_failedTokenCallsRevert() public {
+        address falseToken = address(new MockFalseToken());
+        address noCode = makeAddr("not a contract");
+        vm.startPrank(owner);
+        vm.expectRevert(abi.encodeWithSelector(SwapExecutor.TokenCallFailed.selector, falseToken));
+        ex.withdraw(falseToken, owner, 1);
+        vm.expectRevert(abi.encodeWithSelector(SwapExecutor.TokenCallFailed.selector, noCode));
+        ex.withdraw(noCode, owner, 1);
+        vm.expectRevert(abi.encodeWithSelector(SwapExecutor.TokenCallFailed.selector, address(usdc)));
+        ex.withdraw(address(usdc), owner, 5_001e6); // more than it holds
+        vm.stopPrank();
     }
 
     function test_ownerRotatesCompromisedOperator() public {
